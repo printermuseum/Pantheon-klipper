@@ -326,11 +326,29 @@ command_get_canbus_id(uint32_t *args)
 }
 DECL_COMMAND_FLAGS(command_get_canbus_id, HF_IN_SHUTDOWN, "get_canbus_id");
 
+
+// Manta M8P 1.0 Mainboard UUID A10101010000
+// const uint8_t fixed_uuid[CANBUS_UUID_LEN] = {0xA1,0x01,0x01,0x01,0x00,0x00};
+
+// Manta M8P 1.1 Mainboard UUID A10101020000
+// const uint8_t fixed_uuid[CANBUS_UUID_LEN] = {0xA1,0x01,0x01,0x02,0x00,0x00};
+
+// Manta M8P 2.0 Mainboard UUID A10101040000
+// const uint8_t fixed_uuid[CANBUS_UUID_LEN] = {0xA1,0x01,0x01,0x04,0x00,0x00};
+
+// EBB42 HSD 1.0 Printhead UUID A10201010000
+// const uint8_t fixed_uuid[CANBUS_UUID_LEN] = {0xA1,0x02,0x01,0x01,0x00,0x00};
+
+// EBB42 Chamber Heater 1.0 A10301010000
+const uint8_t fixed_uuid[CANBUS_UUID_LEN] = {0xA1,0x03,0x01,0x01,0x00,0x00};
+
+
 void
 canserial_set_uuid(uint8_t *raw_uuid, uint32_t raw_uuid_len)
 {
-    uint64_t hash = fasthash64(raw_uuid, raw_uuid_len, 0xA16231A7);
-    memcpy(CanData.uuid, &hash, sizeof(CanData.uuid));
+    //uint64_t hash = fasthash64(raw_uuid, raw_uuid_len, 0xA16231A7);
+    
+    memcpy(CanData.uuid, fixed_uuid, CANBUS_UUID_LEN);
     canserial_notify_rx();
 }
 
