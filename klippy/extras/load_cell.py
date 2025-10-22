@@ -350,8 +350,11 @@ RETRY_DELAY = 0.05  # 20Hz
 class HeaterFanDisableHelper:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.heaters_to_disable = config.getlist('disable_heaters', [])
-        self.fans_to_disable = config.getlist('disable_fans', [])
+        # Parse comma-separated lists
+        heaters_str = config.get('disable_heaters', '')
+        fans_str = config.get('disable_fans', '')
+        self.heaters_to_disable = [h.strip() for h in heaters_str.split(',') if h.strip()]
+        self.fans_to_disable = [f.strip() for f in fans_str.split(',') if f.strip()]
         self._saved_heater_targets = {}
         self._saved_fan_speeds = {}
 
