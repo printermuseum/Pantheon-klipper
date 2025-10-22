@@ -5122,7 +5122,8 @@ cs_pin:
 #   This chip supports 2 speeds: 256000 or 512000. The faster speed is only
 #   enabled when one of the Turbo sample rates is used. The correct spi_speed
 #   is selected based on the sample rate.
-#spi_bus:
+spi_bus:
+#   The SPI bus to use. This parameter must be provided.
 #spi_software_sclk_pin:
 #spi_software_mosi_pin:
 #spi_software_miso_pin:
