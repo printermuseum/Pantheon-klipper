@@ -108,11 +108,18 @@ class LoadCellCommandHelper:
     cmd_LOAD_CELL_DIAGNOSTIC_help = "Check the health of the load cell"
     def cmd_LOAD_CELL_DIAGNOSTIC(self, gcmd):
         gcmd.respond_info("Collecting load cell data for 10 seconds...")
-        collector = self.load_cell.get_collector()
-        reactor = self.printer.get_reactor()
-        collector.start_collecting()
-        reactor.pause(reactor.monotonic() + 10.)
-        samples, errors = collector.stop_collecting()
+        # Disable heaters and fans before diagnostic collection
+        self.load_cell.heater_fan_helper.disable_heaters_and_fans()
+        try:
+            collector = self.load_cell.get_collector()
+            reactor = self.printer.get_reactor()
+            collector.start_collecting()
+            reactor.pause(reactor.monotonic() + 10.)
+            samples, errors = collector.stop_collecting()
+        finally:
+            # Restore heaters and fans after collection
+            self.load_cell.heater_fan_helper.restore_heaters_and_fans()
+        
         if errors:
             gcmd.respond_info("Sensor reported errors: %i errors,"
                               " %i overflows" % (errors[0], errors[1]))
