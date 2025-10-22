@@ -5204,9 +5204,6 @@ sensor_type:
 #disable_fans:
 #   These parameters must be configured before the probe will operate.
 #   See the [load_cell] section for further details.
-#force_safety_limit: 2000
-#   The safe limit for probing force relative to the reference_tare_counts on
-#   the load_cell. The default is +/-2Kg.
 #trigger_force: 75.0
 #   The force that the probe will trigger at. 75g is the default.
 #drift_filter_cutoff_frequency: 0.8

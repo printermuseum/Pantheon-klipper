@@ -382,14 +382,38 @@ class HeaterFanDisableHelper:
         # Disable fans
         for fan_name in self.fans_to_disable:
             try:
-                fan = self.printer.lookup_object(fan_name)
-                if hasattr(fan, 'get_status') and hasattr(fan, 'set_speed'):
+                # Try different fan lookup methods
+                fan = None
+                try:
+                    # Try direct lookup first
+                    fan = self.printer.lookup_object(fan_name)
+                except:
+                    # Try looking in fan objects
+                    try:
+                        fan = self.printer.lookup_object('fan')
+                        if fan_name != 'fan':
+                            fan = self.printer.lookup_object(fan_name)
+                    except:
+                        # Try heater_fan lookup
+                        try:
+                            fan = self.printer.lookup_object('heater_fan ' + fan_name)
+                        except:
+                            logging.warning("Could not find fan '%s'" % fan_name)
+                            continue
+                
+                if fan and hasattr(fan, 'get_status') and hasattr(fan, 'set_speed'):
                     # Save current speed
                     status = fan.get_status(0)
                     self._saved_fan_speeds[fan_name] = status.get('speed', 0.)
-                    # Set speed to 0
+                    # Set speed to 0 and flush to make it immediate
                     print_time = self.printer.lookup_object('toolhead').get_last_move_time()
                     fan.set_speed(print_time, 0.)
+                    # Force toolhead to process the command immediately
+                    toolhead = self.printer.lookup_object('toolhead')
+                    toolhead.flush_step_generation()
+                    toolhead.wait_moves()
+                elif fan:
+                    logging.warning("Fan '%s' does not support speed control" % fan_name)
             except Exception as e:
                 logging.warning("Failed to disable fan '%s': %s" % (fan_name, str(e)))
 
