@@ -427,9 +427,10 @@ class LoadCellProbingMove:
 
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
-    def _pause_and_tare(self, gcmd):
-        # Disable heaters and fans before taring
-        self._load_cell.heater_fan_helper.disable_heaters_and_fans()
+    def _pause_and_tare(self, gcmd, manage_heaters_fans=True):
+        # Disable heaters and fans before taring (if requested)
+        if manage_heaters_fans:
+            self._load_cell.heater_fan_helper.disable_heaters_and_fans()
         try:
             collector = self._start_collector()
             num_samples = self._config_helper.get_tare_samples(gcmd)
@@ -441,8 +442,9 @@ class LoadCellProbingMove:
             self._continuous_tare_filter_helper.update_from_command(gcmd)
             self._mcu_load_cell_probe.set_endstop_range(tare_counts, gcmd)
         finally:
-            # Restore heaters and fans after taring
-            self._load_cell.heater_fan_helper.restore_heaters_and_fans()
+            # Restore heaters and fans after taring (if requested)
+            if manage_heaters_fans:
+                self._load_cell.heater_fan_helper.restore_heaters_and_fans()
 
     def _home_start(self, print_time):
         # start trsync
@@ -492,11 +494,18 @@ class LoadCellProbingMove:
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
-        self._pause_and_tare(gcmd)
-        toolhead = self._printer.lookup_object('toolhead')
-        print_time = toolhead.get_last_move_time()
-        self._home_start(print_time)
-        return self.home_wait(print_time + timeout)
+        # Disable heaters and fans for the entire test duration
+        self._load_cell.heater_fan_helper.disable_heaters_and_fans()
+        try:
+            # Don't let _pause_and_tare manage heaters/fans since we're doing it here
+            self._pause_and_tare(gcmd, manage_heaters_fans=False)
+            toolhead = self._printer.lookup_object('toolhead')
+            print_time = toolhead.get_last_move_time()
+            self._home_start(print_time)
+            return self.home_wait(print_time + timeout)
+        finally:
+            # Restore heaters and fans after the test completes
+            self._load_cell.heater_fan_helper.restore_heaters_and_fans()
 
     def get_status(self, eventtime):
         return {
