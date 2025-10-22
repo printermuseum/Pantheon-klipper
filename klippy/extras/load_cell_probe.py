@@ -253,8 +253,6 @@ class LoadCellProbeConfigHelper:
         # triggering options
         self._trigger_force_param = intParamHelper(config, 'trigger_force',
             default=75, minval=10, maxval=250)
-        self._force_safety_limit_param = intParamHelper(config,
-            'force_safety_limit', minval=100, maxval=25000, default=2000)
 
     def get_tare_samples(self, gcmd=None):
         tare_time = self._tare_time_param.get(gcmd)
@@ -264,25 +262,8 @@ class LoadCellProbeConfigHelper:
     def get_trigger_force_grams(self, gcmd=None):
         return self._trigger_force_param.get(gcmd)
 
-    def get_safety_limit_grams(self, gcmd=None):
-        return self._force_safety_limit_param.get(gcmd)
-
     def get_rest_time(self):
         return self._rest_time
-
-    def get_safety_range(self, gcmd=None):
-        counts_per_gram = self._load_cell.get_counts_per_gram()
-        # calculate the safety band
-        zero = self._load_cell.get_reference_tare_counts()
-        safety_counts = int(counts_per_gram * self.get_safety_limit_grams(gcmd))
-        safety_min = int(zero - safety_counts)
-        safety_max = int(zero + safety_counts)
-        # don't allow a safety range outside the sensor's real range
-        sensor_min, sensor_max = self._load_cell.get_sensor().get_range()
-        if safety_min <= sensor_min or safety_max >= sensor_max:
-            cmd_err = self._printer.command_error
-            raise cmd_err("Load cell force_safety_limit exceeds sensor range!")
-        return safety_min, safety_max
 
     # calculate 1/counts_per_gram in Q2 fixed point
     def get_grams_per_count(self):
@@ -299,7 +280,7 @@ class LoadCellProbeConfigHelper:
 # This also manages the SosFilter so all commands use one command queue
 class McuLoadCellProbe:
     WATCHDOG_MAX = 3
-    ERROR_SAFETY_RANGE = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 1
+    ERROR_SAFETY_RANGE = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 1 #deprecated
     ERROR_OVERFLOW = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 2
     ERROR_WATCHDOG = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 3
 
@@ -336,8 +317,8 @@ class McuLoadCellProbe:
             "trigger_ticks=%u", oid=self._oid, cq=self._cmd_queue)
         self._set_range_cmd = self._mcu.lookup_command(
             "load_cell_probe_set_range"
-            " oid=%c safety_counts_min=%i safety_counts_max=%i tare_counts=%i"
-            " trigger_grams=%u grams_per_count=%i", cq=self._cmd_queue)
+            " oid=%c tare_counts=%i trigger_grams=%u grams_per_count=%i", 
+            cq=self._cmd_queue)
         self._home_cmd = self._mcu.lookup_command(
             "load_cell_probe_home oid=%c trsync_oid=%c trigger_reason=%c"
             " error_reason=%c clock=%u rest_ticks=%u timeout=%u",
@@ -363,8 +344,7 @@ class McuLoadCellProbe:
         # update the load cell so it reflects the new tare value
         self._load_cell.tare(tare_counts)
         # update internal tare value
-        safety_min, safety_max = self._config_helper.get_safety_range(gcmd)
-        args = [self._oid, safety_min, safety_max, int(tare_counts),
+        args = [self._oid, int(tare_counts),
             self._config_helper.get_trigger_force_grams(gcmd),
             self._config_helper.get_grams_per_count()]
         self._set_range_cmd.send(args)
@@ -375,7 +355,7 @@ class McuLoadCellProbe:
         rest_time = self._config_helper.get_rest_time()
         rest_ticks = self._mcu.seconds_to_clock(rest_time)
         self._home_cmd.send([self._oid, self._dispatch.get_oid(),
-            mcu.MCU_trsync.REASON_ENDSTOP_HIT, self.ERROR_SAFETY_RANGE, clock,
+            mcu.MCU_trsync.REASON_ENDSTOP_HIT, self.ERROR_OVERFLOW, clock,
             rest_ticks, self.WATCHDOG_MAX], reqclock=clock)
 
     def clear_home(self):
@@ -392,8 +372,6 @@ class LoadCellProbingMove:
     ERROR_MAP = {
         mcu.MCU_trsync.REASON_COMMS_TIMEOUT: "Communication timeout during "
                                              "homing",
-        McuLoadCellProbe.ERROR_SAFETY_RANGE: "Load Cell Probe Error: load "
-                                             "exceeds safety limit",
         McuLoadCellProbe.ERROR_OVERFLOW: "Load Cell Probe Error: fixed point "
                                          "math overflow",
         McuLoadCellProbe.ERROR_WATCHDOG: "Load Cell Probe Error: timed out "
