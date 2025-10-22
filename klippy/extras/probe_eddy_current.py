@@ -352,10 +352,12 @@ class EddyDescend:
         toolhead = self._printer.lookup_object('toolhead')
         pos = toolhead.get_position()
         pos[2] = self._z_min_position
-        speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
+        params = self._param_helper.get_probe_params(gcmd)
+        speed = params['probe_speed']
+        trigger_retries = params['trigger_retries']
         # Perform probing move
         phoming = self._printer.lookup_object('homing')
-        trig_pos = phoming.probing_move(self, pos, speed)
+        trig_pos = phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries)
         if not self._trigger_time:
             return trig_pos
         # Extract samples

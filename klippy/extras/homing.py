@@ -259,19 +259,40 @@ class PrinterHoming:
                 raise self.printer.command_error(
                     "Homing failed due to printer shutdown")
             raise
-    def probing_move(self, mcu_probe, pos, speed):
+    def probing_move(self, mcu_probe, pos, speed, trigger_retries=0):
         endstops = [(mcu_probe, "probe")]
-        hmove = HomingMove(self.printer, endstops)
-        try:
-            epos = hmove.homing_move(pos, speed, probe_pos=True)
-        except self.printer.command_error:
-            if self.printer.is_shutdown():
-                raise self.printer.command_error(
-                    "Probing failed due to printer shutdown")
-            raise
-        if hmove.check_no_movement() is not None:
-            raise self.printer.command_error(
-                "Probe triggered prior to movement")
+        
+        for retry_count in range(trigger_retries + 1):
+            hmove = HomingMove(self.printer, endstops)
+            try:
+                epos = hmove.homing_move(pos, speed, probe_pos=True)
+            except self.printer.command_error:
+                if self.printer.is_shutdown():
+                    raise self.printer.command_error(
+                        "Probing failed due to printer shutdown")
+                raise
+            
+            # Check if probe was triggered prior to movement
+            if hmove.check_no_movement() is not None:
+                if retry_count < trigger_retries:
+                    # Log the retry attempt
+                    logging.info("Probe triggered prior to movement, retrying (%d/%d)" 
+                                % (retry_count + 1, trigger_retries))
+                    # Wait a moment before retry using reactor
+                    reactor = self.printer.get_reactor()
+                    reactor.pause(reactor.monotonic() + 0.1)
+                    continue
+                else:
+                    # All retries exhausted, raise the error
+                    raise self.printer.command_error(
+                        "Probe triggered prior to movement after %d retries" 
+                        % trigger_retries if trigger_retries > 0 
+                        else "Probe triggered prior to movement")
+            
+            # Success, return the position
+            return epos
+        
+        # This should never be reached, but just in case
         return epos
     def cmd_G28(self, gcmd):
         # Move to origin

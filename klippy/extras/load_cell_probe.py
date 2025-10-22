@@ -471,12 +471,14 @@ class LoadCellProbingMove:
             toolhead = self._printer.lookup_object('toolhead')
             pos = toolhead.get_position()
             pos[2] = self._z_min_position
-            speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
+            params = self._param_helper.get_probe_params(gcmd)
+            speed = params['probe_speed']
+            trigger_retries = params['trigger_retries']
             phoming = self._printer.lookup_object('homing')
             # start collector after tare samples are consumed
             collector = self._start_collector()
             # do homing move
-            return phoming.probing_move(self, pos, speed), collector
+            return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries), collector
         finally:
             # Restore heaters after the probing completes
             self._load_cell.heater_disable_helper.restore_heaters()

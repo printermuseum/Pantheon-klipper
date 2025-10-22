@@ -346,9 +346,12 @@ class HomingViaProbeHelper:
         toolhead = self.printer.lookup_object('toolhead')
         pos = toolhead.get_position()
         pos[2] = self.z_min_position
-        speed = self.param_helper.get_probe_params(gcmd)['probe_speed']
+        params = self.param_helper.get_probe_params(gcmd)
+        speed = params['probe_speed']
+        trigger_retries = params['trigger_retries']
         phoming = self.printer.lookup_object('homing')
-        self.results.append(phoming.probing_move(self.mcu_probe, pos, speed))
+        self.results.append(phoming.probing_move(self.mcu_probe, pos, speed, 
+                                               trigger_retries=trigger_retries))
     def pull_probed_results(self):
         res = self.results
         self.results = []
@@ -387,6 +390,8 @@ class ProbeParameterHelper:
                                                  minval=0.)
         self.samples_retries = config.getint('samples_tolerance_retries', 0,
                                              minval=0)
+        # Retry attempts for "probe triggered prior to movement" errors
+        self.trigger_retries = config.getint('trigger_retries', 0, minval=0)
     def get_probe_params(self, gcmd=None):
         if gcmd is None:
             gcmd = self.dummy_gcode_cmd
@@ -400,13 +405,16 @@ class ProbeParameterHelper:
         samples_retries = gcmd.get_int("SAMPLES_TOLERANCE_RETRIES",
                                        self.samples_retries, minval=0)
         samples_result = gcmd.get("SAMPLES_RESULT", self.samples_result)
+        trigger_retries = gcmd.get_int("TRIGGER_RETRIES",
+                                       self.trigger_retries, minval=0)
         return {'probe_speed': probe_speed,
                 'lift_speed': lift_speed,
                 'samples': samples,
                 'sample_retract_dist': sample_retract_dist,
                 'samples_tolerance': samples_tolerance,
                 'samples_tolerance_retries': samples_retries,
-                'samples_result': samples_result}
+                'samples_result': samples_result,
+                'trigger_retries': trigger_retries}
 
 # Helper to track multiple probe attempts in a single command
 class ProbeSessionHelper:

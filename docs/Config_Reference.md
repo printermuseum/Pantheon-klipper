@@ -2126,6 +2126,14 @@ z_offset:
 #   not obtained in the given number of retries then an error is
 #   reported. The default is zero which causes an error to be reported
 #   on the first sample that exceeds samples_tolerance.
+#trigger_retries: 0
+#   The number of times to retry if the probe is triggered prior to
+#   movement (indicating it was already in contact with the bed before
+#   starting the probe move). On a retry, the probe attempt is
+#   restarted after a short delay. If successful probing is not
+#   achieved after the given number of retries then an error is
+#   reported. The default is zero which causes an error to be reported
+#   immediately if the probe is triggered prior to movement.
 #activate_gcode:
 #   A list of G-Code commands to execute prior to each probe attempt.
 #   See docs/Command_Templates.md for G-Code format. This may be
