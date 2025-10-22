@@ -428,15 +428,21 @@ class LoadCellProbingMove:
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
     def _pause_and_tare(self, gcmd):
-        collector = self._start_collector()
-        num_samples = self._config_helper.get_tare_samples(gcmd)
-        # use collect_min collected samples are not wasted
-        results = collector.collect_min(num_samples)
-        tare_samples = check_sensor_errors(results, self._printer)
-        tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
-        # update sos_filter with any gcode parameter changes
-        self._continuous_tare_filter_helper.update_from_command(gcmd)
-        self._mcu_load_cell_probe.set_endstop_range(tare_counts, gcmd)
+        # Disable heaters and fans before taring
+        self._load_cell.heater_fan_helper.disable_heaters_and_fans()
+        try:
+            collector = self._start_collector()
+            num_samples = self._config_helper.get_tare_samples(gcmd)
+            # use collect_min collected samples are not wasted
+            results = collector.collect_min(num_samples)
+            tare_samples = check_sensor_errors(results, self._printer)
+            tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
+            # update sos_filter with any gcode parameter changes
+            self._continuous_tare_filter_helper.update_from_command(gcmd)
+            self._mcu_load_cell_probe.set_endstop_range(tare_counts, gcmd)
+        finally:
+            # Restore heaters and fans after taring
+            self._load_cell.heater_fan_helper.restore_heaters_and_fans()
 
     def _home_start(self, print_time):
         # start trsync
