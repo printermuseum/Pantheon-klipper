@@ -5158,6 +5158,24 @@ data_ready_pin:
 #vref:
 #   The selected voltage reference. Valid values are: 'internal', 'REF0', 'REF1'
 #   and 'analog_supply'. Default is 'internal'.
+#fir_filter: none
+#   Select the FIR filter configuration. Valid values are: 'none', '50hz_60hz',
+#   '50hz', '60hz'. Simultaneous 50Hz/60Hz rejection is achieved through a
+#   sinc3 filter, while individual 50Hz or 60Hz rejection uses sinc4 filtering.
+#   The default is 'none'.
+#idac_current: off
+#   Set the current for the internal current sources IDAC1 and IDAC2. Valid
+#   values are: 'off', '10uA', '50uA', '100uA', '250uA', '500uA', '1000uA',
+#   '1500uA'. These current sources can be used to excite RTDs or bridge
+#   sensors. The default is 'off'.
+#idac1_routing: disabled
+#   Select the pin where IDAC1 current is routed. Valid values are: 'disabled',
+#   'AIN0', 'AIN1', 'AIN2', 'AIN3', 'REFP0', 'REFN0'. Note that AIN0 is shared
+#   with REFP1, and AIN3 is shared with REFN1. The default is 'disabled'.
+#idac2_routing: disabled
+#   Select the pin where IDAC2 current is routed. Valid values are: 'disabled',
+#   'AIN0', 'AIN1', 'AIN2', 'AIN3', 'REFP0', 'REFN0'. Note that AIN0 is shared
+#   with REFP1, and AIN3 is shared with REFN1. The default is 'disabled'.
 ```
 
 ### [load_cell_probe]

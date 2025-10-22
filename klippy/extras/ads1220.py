@@ -71,6 +71,28 @@ class ADS1220:
             raise config.error("ADS1220 config error: AIN0/REFP1 and AIN3/REFN1"
                                " cant be used as a voltage reference and"
                                " an input at the same time")
+        # FIR Filter
+        fir_options = {'none': 0b00, '50hz_60hz': 0b01, 
+                       '50hz': 0b10, '60hz': 0b11}
+        self.fir_filter = config.getchoice('fir_filter', fir_options,
+                                           default='none')
+        # IDAC Current Source
+        idac_current_options = {'off': 0b000, '10uA': 0b001, '50uA': 0b010,
+                                '100uA': 0b011, '250uA': 0b100, '500uA': 0b101,
+                                '1000uA': 0b110, '1500uA': 0b111}
+        self.idac_current = config.getchoice('idac_current',
+                                             idac_current_options,
+                                             default='off')
+        # IDAC1 and IDAC2 Routing
+        idac_routing_options = {'disabled': 0b000, 'AIN0': 0b001, 
+                                'AIN1': 0b010, 'AIN2': 0b011, 'AIN3': 0b100,
+                                'REFP0': 0b101, 'REFN0': 0b110}
+        self.idac1_routing = config.getchoice('idac1_routing',
+                                              idac_routing_options,
+                                              default='disabled')
+        self.idac2_routing = config.getchoice('idac2_routing',
+                                              idac_routing_options,
+                                              default='disabled')
         # SPI Setup
         spi_speed = 512000 if self.is_turbo else 256000
         self.spi = bus.MCU_SPI_from_config(config, 1, default_speed=spi_speed)
@@ -188,8 +210,8 @@ class ADS1220:
         data_rate = list(sps_list.keys()).index(str(self.sps))
         reg_values = [(self.mux << 4) | (self.gain << 1) | int(self.pga_bypass),
                       (data_rate << 5) | (mode << 3) | (continuous << 2),
-                      (self.vref << 6),
-                      0x0]
+                      (self.vref << 6) | (self.fir_filter << 4) | self.idac_current,
+                      (self.idac1_routing << 5) | (self.idac2_routing << 2)]
         self.write_reg(0x0, reg_values)
         # start measurements immediately
         self.send_command(START_SYNC_CMD)
