@@ -252,7 +252,7 @@ class LoadCellProbeConfigHelper:
             default=4. / 60., minval=0.01, maxval=1.0)
         # triggering options
         self._trigger_force_param = intParamHelper(config, 'trigger_force',
-            default=75, minval=10, maxval=250)
+            default=75, minval=10, maxval=5000)
 
     def get_tare_samples(self, gcmd=None):
         tare_time = self._tare_time_param.get(gcmd)
