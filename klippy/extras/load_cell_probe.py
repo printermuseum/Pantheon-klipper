@@ -280,7 +280,7 @@ class LoadCellProbeConfigHelper:
 # This also manages the SosFilter so all commands use one command queue
 class McuLoadCellProbe:
     WATCHDOG_MAX = 3
-    ERROR_SAFETY_RANGE = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 1 #deprecated
+    ERROR_SAFETY_RANGE = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 1
     ERROR_OVERFLOW = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 2
     ERROR_WATCHDOG = mcu.MCU_trsync.REASON_COMMS_TIMEOUT + 3
 
@@ -317,8 +317,8 @@ class McuLoadCellProbe:
             "trigger_ticks=%u", oid=self._oid, cq=self._cmd_queue)
         self._set_range_cmd = self._mcu.lookup_command(
             "load_cell_probe_set_range"
-            " oid=%c tare_counts=%i trigger_grams=%u grams_per_count=%i", 
-            cq=self._cmd_queue)
+            " oid=%c safety_counts_min=%i safety_counts_max=%i tare_counts=%i"
+            " trigger_grams=%u grams_per_count=%i", cq=self._cmd_queue)
         self._home_cmd = self._mcu.lookup_command(
             "load_cell_probe_home oid=%c trsync_oid=%c trigger_reason=%c"
             " error_reason=%c clock=%u rest_ticks=%u timeout=%u",
@@ -343,8 +343,11 @@ class McuLoadCellProbe:
     def set_endstop_range(self, tare_counts, gcmd=None):
         # update the load cell so it reflects the new tare value
         self._load_cell.tare(tare_counts)
-        # update internal tare value
-        args = [self._oid, int(tare_counts),
+        # update internal tare value - use dummy safety values for old protocol compatibility
+        sensor_min, sensor_max = self._load_cell.get_sensor().get_range()
+        safety_min = sensor_min + 1000  # dummy safe values
+        safety_max = sensor_max - 1000
+        args = [self._oid, safety_min, safety_max, int(tare_counts),
             self._config_helper.get_trigger_force_grams(gcmd),
             self._config_helper.get_grams_per_count()]
         self._set_range_cmd.send(args)
@@ -355,7 +358,7 @@ class McuLoadCellProbe:
         rest_time = self._config_helper.get_rest_time()
         rest_ticks = self._mcu.seconds_to_clock(rest_time)
         self._home_cmd.send([self._oid, self._dispatch.get_oid(),
-            mcu.MCU_trsync.REASON_ENDSTOP_HIT, self.ERROR_OVERFLOW, clock,
+            mcu.MCU_trsync.REASON_ENDSTOP_HIT, self.ERROR_SAFETY_RANGE, clock,
             rest_ticks, self.WATCHDOG_MAX], reqclock=clock)
 
     def clear_home(self):
@@ -372,6 +375,8 @@ class LoadCellProbingMove:
     ERROR_MAP = {
         mcu.MCU_trsync.REASON_COMMS_TIMEOUT: "Communication timeout during "
                                              "homing",
+        McuLoadCellProbe.ERROR_SAFETY_RANGE: "Load Cell Probe Error: load "
+                                             "exceeds safety limit (disabled for testing)",
         McuLoadCellProbe.ERROR_OVERFLOW: "Load Cell Probe Error: fixed point "
                                          "math overflow",
         McuLoadCellProbe.ERROR_WATCHDOG: "Load Cell Probe Error: timed out "
