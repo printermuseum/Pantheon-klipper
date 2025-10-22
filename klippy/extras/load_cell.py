@@ -80,6 +80,9 @@ class LoadCellCommandHelper:
         gcode.register_mux_command("LOAD_CELL_DIAGNOSTIC", "LOAD_CELL", name,
                                    self.cmd_LOAD_CELL_DIAGNOSTIC,
                                    desc=self.cmd_LOAD_CELL_DIAGNOSTIC_help)
+        gcode.register_mux_command("LOAD_CELL_TEST_FAN_CONTROL", "LOAD_CELL", name,
+                                   self.cmd_LOAD_CELL_TEST_FAN_CONTROL,
+                                   desc=self.cmd_LOAD_CELL_TEST_FAN_CONTROL_help)
 
     cmd_LOAD_CELL_TARE_help = "Set the Zero point of the load cell"
     def cmd_LOAD_CELL_TARE(self, gcmd):
@@ -221,6 +224,24 @@ class LoadCellCommandHelper:
         except Exception as e:
             gcmd.respond_info("Failed to generate/save plot: %s" % (str(e),))
             return
+
+    cmd_LOAD_CELL_TEST_FAN_CONTROL_help = "Test heater and fan control configuration"
+    def cmd_LOAD_CELL_TEST_FAN_CONTROL(self, gcmd):
+        gcmd.respond_info("Testing heater and fan control configuration...")
+        
+        # Test finding all configured fans
+        self.load_cell.heater_fan_helper.test_fan_control()
+        
+        # Test actual disable/restore cycle
+        gcmd.respond_info("Testing disable/restore cycle...")
+        self.load_cell.heater_fan_helper.disable_heaters_and_fans()
+        
+        # Wait a moment so the user can observe
+        reactor = self.printer.get_reactor()
+        reactor.pause(reactor.monotonic() + 2.0)
+        
+        self.load_cell.heater_fan_helper.restore_heaters_and_fans()
+        gcmd.respond_info("Fan control test completed - check logs for details")
         
 
 # Class to guide the user through calibrating a load cell
@@ -364,10 +385,57 @@ class HeaterFanDisableHelper:
         self.fans_to_disable = [f.strip() for f in fans_str.split(',') if f.strip()]
         self._saved_heater_targets = {}
         self._saved_fan_speeds = {}
+    
+    def _find_fan(self, fan_name):
+        """Helper to find fan object using different lookup methods"""
+        try:
+            # Try direct lookup first
+            return self.printer.lookup_object(fan_name)
+        except:
+            pass
+        
+        # Try looking in fan objects for the main fan
+        if fan_name == 'fan':
+            try:
+                return self.printer.lookup_object('fan')
+            except:
+                pass
+        
+        # Try heater_fan lookup
+        try:
+            return self.printer.lookup_object('heater_fan ' + fan_name)
+        except:
+            pass
+        
+        # Try controller_fan lookup
+        try:
+            return self.printer.lookup_object('controller_fan ' + fan_name)
+        except:
+            pass
+        
+        # Try temperature_fan lookup
+        try:
+            return self.printer.lookup_object('temperature_fan ' + fan_name)
+        except:
+            pass
+        
+        return None
+    
+    def test_fan_control(self):
+        """Test if we can find and control all configured fans"""
+        for fan_name in self.fans_to_disable:
+            fan = self._find_fan(fan_name)
+            if fan is None:
+                logging.warning("Cannot find fan '%s' - check config" % fan_name)
+            elif not hasattr(fan, 'set_speed'):
+                logging.warning("Fan '%s' does not support speed control" % fan_name)
+            else:
+                logging.info("Fan '%s' found and controllable" % fan_name)
 
     def disable_heaters_and_fans(self):
         if not self.heaters_to_disable and not self.fans_to_disable:
             return
+        logging.info("Starting heater/fan disable for load cell measurement")
         # Disable heaters
         pheaters = self.printer.lookup_object('heaters')
         for heater_name in self.heaters_to_disable:
@@ -377,34 +445,23 @@ class HeaterFanDisableHelper:
                 self._saved_heater_targets[heater_name] = heater.get_status(0)['target']
                 # Set target to 0
                 heater.set_temp(0.)
+                logging.info("Disabled heater '%s' (was %.1f°C)" % 
+                           (heater_name, self._saved_heater_targets[heater_name]))
             except Exception as e:
                 logging.warning("Failed to disable heater '%s': %s" % (heater_name, str(e)))
         # Disable fans
         for fan_name in self.fans_to_disable:
             try:
-                # Try different fan lookup methods
-                fan = None
-                try:
-                    # Try direct lookup first
-                    fan = self.printer.lookup_object(fan_name)
-                except:
-                    # Try looking in fan objects
-                    try:
-                        fan = self.printer.lookup_object('fan')
-                        if fan_name != 'fan':
-                            fan = self.printer.lookup_object(fan_name)
-                    except:
-                        # Try heater_fan lookup
-                        try:
-                            fan = self.printer.lookup_object('heater_fan ' + fan_name)
-                        except:
-                            logging.warning("Could not find fan '%s'" % fan_name)
-                            continue
+                fan = self._find_fan(fan_name)
+                if fan is None:
+                    logging.warning("Could not find fan '%s'" % fan_name)
+                    continue
                 
-                if fan and hasattr(fan, 'get_status') and hasattr(fan, 'set_speed'):
+                if hasattr(fan, 'get_status') and hasattr(fan, 'set_speed'):
                     # Save current speed
                     status = fan.get_status(0)
-                    self._saved_fan_speeds[fan_name] = status.get('speed', 0.)
+                    current_speed = status.get('speed', 0.)
+                    self._saved_fan_speeds[fan_name] = current_speed
                     # Set speed to 0 and flush to make it immediate
                     print_time = self.printer.lookup_object('toolhead').get_last_move_time()
                     fan.set_speed(print_time, 0.)
@@ -412,7 +469,8 @@ class HeaterFanDisableHelper:
                     toolhead = self.printer.lookup_object('toolhead')
                     toolhead.flush_step_generation()
                     toolhead.wait_moves()
-                elif fan:
+                    logging.info("Disabled fan '%s' (was %.2f speed)" % (fan_name, current_speed))
+                else:
                     logging.warning("Fan '%s' does not support speed control" % fan_name)
             except Exception as e:
                 logging.warning("Failed to disable fan '%s': %s" % (fan_name, str(e)))
@@ -420,22 +478,33 @@ class HeaterFanDisableHelper:
     def restore_heaters_and_fans(self):
         if not self.heaters_to_disable and not self.fans_to_disable:
             return
+        logging.info("Restoring heaters and fans after load cell measurement")
         # Restore heaters
         pheaters = self.printer.lookup_object('heaters')
         for heater_name, target in self._saved_heater_targets.items():
             try:
                 heater = pheaters.lookup_heater(heater_name)
                 heater.set_temp(target)
+                logging.info("Restored heater '%s' to %.1f°C" % (heater_name, target))
             except Exception as e:
                 logging.warning("Failed to restore heater '%s': %s" % (heater_name, str(e)))
         self._saved_heater_targets = {}
         # Restore fans
         for fan_name, speed in self._saved_fan_speeds.items():
             try:
-                fan = self.printer.lookup_object(fan_name)
+                fan = self._find_fan(fan_name)
+                if fan is None:
+                    logging.warning("Could not find fan '%s' for restore" % fan_name)
+                    continue
+                
                 if hasattr(fan, 'set_speed'):
                     print_time = self.printer.lookup_object('toolhead').get_last_move_time()
                     fan.set_speed(print_time, speed)
+                    # Force toolhead to process the command immediately
+                    toolhead = self.printer.lookup_object('toolhead')
+                    toolhead.flush_step_generation()
+                    toolhead.wait_moves()
+                    logging.info("Restored fan '%s' to %.2f speed" % (fan_name, speed))
             except Exception as e:
                 logging.warning("Failed to restore fan '%s': %s" % (fan_name, str(e)))
         self._saved_fan_speeds = {}
@@ -557,6 +626,8 @@ class LoadCell:
     def _handle_do_ready(self, eventtime):
         self.sensor.add_client(self._sensor_data_event)
         self.add_client(self._track_force)
+        # Test heater/fan control configuration
+        self.heater_fan_helper.test_fan_control()
         # announce calibration status on ready
         if self.is_calibrated():
             self.printer.send_event("load_cell:calibrate", self)
