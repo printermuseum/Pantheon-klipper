@@ -121,6 +121,20 @@ class ProbeCommandHelper:
                           % (pos[0], pos[1], pos[2],
                              sample_count, params['sample_retract_dist'],
                              params['probe_speed'], params['lift_speed']))
+        
+        # For load cell probes, set up force data collection
+        load_cell = None
+        # Try to find the load cell probe in printer objects
+        try:
+            load_cell_probe = self.printer.lookup_object(f'load_cell_probe')
+            if load_cell_probe is not None:
+                load_cell = load_cell_probe.get_load_cell()
+                collector = load_cell.get_collector()
+                collector.start_collecting()
+                gcmd.respond_info("Started load cell data collection")
+        except Exception as e:
+            gcmd.respond_info("Note: Could not start load cell collection: %s" % str(e))
+            load_cell = None
         # Create dummy gcmd with SAMPLES=1
         fo_params = dict(gcmd.get_command_parameters())
         fo_params['SAMPLES'] = '1'
@@ -139,7 +153,85 @@ class ProbeCommandHelper:
             self._move(liftpos, params['lift_speed'])
         positions = probe_session.pull_probed_results()
         probe_session.end_probe_session()
-        # Calculate maximum, minimum and average values
+        
+        # For load cell probes, collect and analyze force data
+        if load_cell is not None:
+            try:
+                samples, errors = collector.stop_collecting()
+                if errors:
+                    gcmd.respond_info("Load cell reported errors: %i errors, %i overflows" % 
+                                    (errors[0], errors[1]))
+                else:
+                    # Import visualization libraries
+                    try:
+                        import numpy as np
+                        import matplotlib
+                        matplotlib.use('Agg')
+                        import matplotlib.pyplot as plt
+                        
+                        # Extract time and raw counts data
+                        times = [s[0] for s in samples]
+                        counts = [s[2] for s in samples]  # raw ADC counts
+                        forces = [load_cell.counts_to_grams(c) for c in counts]
+                        
+                        # Compute sample rate and prepare signal
+                        n = len(counts)
+                        time_span = float(times[-1] - times[0])
+                        sps = float(n) / time_span if time_span > 0 else float(load_cell.get_sensor().get_samples_per_second())
+                        
+                        # Prepare signals (remove DC)
+                        counts_ac = np.array(counts, dtype=float)
+                        counts_ac = counts_ac - np.mean(counts_ac)
+                        
+                        # Compute FFT
+                        freqs = np.fft.rfftfreq(n, d=1.0/sps)
+                        fft_vals = np.fft.rfft(counts_ac)
+                        mag = np.abs(fft_vals) / n
+                        
+                        # Create plots
+                        fig, (ax1, ax2,) = plt.subplots(2, 1, figsize=(10, 12))
+                        
+                        # Time domain plot (force)
+                        ax1.plot(times, forces)
+                        ax1.set_title('Load Cell Force vs Time')
+                        ax1.set_xlabel('Time (s)')
+                        ax1.set_ylabel('Force (g)')
+                        ax1.grid(True)
+                        
+                        # FFT plot 
+                        ax2.plot(freqs, mag)
+                        ax2.set_xlim(0, min(sps/2.0, max(freqs)))
+                        ax2.set_title('Load Cell Frequency Spectrum')
+                        ax2.set_xlabel('Frequency (Hz)')
+                        ax2.set_ylabel('Magnitude')
+                        ax2.grid(True)
+                        
+                        # Adjust layout and save
+                        plt.tight_layout()
+                        plt.savefig('/tmp/probe_accuracy.png')
+                        plt.close()
+                        
+                        gcmd.respond_info("Load cell analysis plot saved to /tmp/probe_accuracy.png")
+                        
+                        # Report key statistics
+                        gcmd.respond_info(
+                            "Load cell statistics:\n"
+                            "Samples collected: %d\n"
+                            "Sample rate: %.1f Hz\n"
+                            "Force range: %.1f to %.1f g\n"
+                            "Mean force: %.1f g" % (
+                                len(samples), sps,
+                                min(forces), max(forces),
+                                np.mean(forces)
+                            ))
+                        
+                    except ImportError:
+                        gcmd.respond_info("Could not generate plots - numpy/matplotlib not available")
+                        
+            except Exception as e:
+                gcmd.respond_info("Error analyzing load cell data: %s" % str(e))
+        
+        # Calculate Z-height statistics
         max_value = max([p[2] for p in positions])
         min_value = min([p[2] for p in positions])
         range_value = max_value - min_value
@@ -152,7 +244,7 @@ class ProbeCommandHelper:
         sigma = (deviation_sum / len(positions)) ** 0.5
         # Show information
         gcmd.respond_info(
-            "probe accuracy results: maximum %.6f, minimum %.6f, range %.6f, "
+            "Z-height results: maximum %.6f, minimum %.6f, range %.6f, "
             "average %.6f, median %.6f, standard deviation %.6f" % (
             max_value, min_value, range_value, avg_value, median, sigma))
     cmd_Z_OFFSET_APPLY_PROBE_help = "Adjust the probe's z_offset"

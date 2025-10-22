@@ -254,7 +254,7 @@ class LoadCellProbeConfigHelper:
         self._trigger_force_param = intParamHelper(config, 'trigger_force',
             default=75, minval=10, maxval=250)
         self._force_safety_limit_param = intParamHelper(config,
-            'force_safety_limit', minval=100, maxval=5000, default=2000)
+            'force_safety_limit', minval=100, maxval=25000, default=2000)
 
     def get_tare_samples(self, gcmd=None):
         tare_time = self._tare_time_param.get(gcmd)
@@ -652,6 +652,9 @@ class LoadCellPrinterProbe:
         status.update(self._load_cell.get_status(eventtime))
         status.update(self._tapping_move.get_status(eventtime))
         return status
+
+    def get_load_cell(self):
+        return self._load_cell
 
 
 def load_config(config):
