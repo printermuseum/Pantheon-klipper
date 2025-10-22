@@ -462,18 +462,24 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
-        # tare the sensor just before probing
-        self._pause_and_tare(gcmd)
-        # get params for the homing move
-        toolhead = self._printer.lookup_object('toolhead')
-        pos = toolhead.get_position()
-        pos[2] = self._z_min_position
-        speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
-        phoming = self._printer.lookup_object('homing')
-        # start collector after tare samples are consumed
-        collector = self._start_collector()
-        # do homing move
-        return phoming.probing_move(self, pos, speed), collector
+        # Disable heaters and fans for the entire probing operation
+        self._load_cell.heater_fan_helper.disable_heaters_and_fans()
+        try:
+            # Don't let _pause_and_tare manage heaters/fans since we're doing it here
+            self._pause_and_tare(gcmd, manage_heaters_fans=False)
+            # get params for the homing move
+            toolhead = self._printer.lookup_object('toolhead')
+            pos = toolhead.get_position()
+            pos[2] = self._z_min_position
+            speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
+            phoming = self._printer.lookup_object('homing')
+            # start collector after tare samples are consumed
+            collector = self._start_collector()
+            # do homing move
+            return phoming.probing_move(self, pos, speed), collector
+        finally:
+            # Restore heaters and fans after the probing completes
+            self._load_cell.heater_fan_helper.restore_heaters_and_fans()
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
