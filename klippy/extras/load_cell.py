@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+import logging
 from . import hx71x
 from . import ads1220
 from .bulk_sensor import BatchWebhooksClient
@@ -343,6 +344,69 @@ class LoadCellGuidedCalibrationHelper:
 # can collect a minimum n samples or collect until a specific print_time
 # samples returned in [[time],[force],[counts]] arrays for easy processing
 RETRY_DELAY = 0.05  # 20Hz
+
+
+# Helper class to disable heaters and fans during measurements
+class HeaterFanDisableHelper:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.heaters_to_disable = config.getlist('disable_heaters', [])
+        self.fans_to_disable = config.getlist('disable_fans', [])
+        self._saved_heater_targets = {}
+        self._saved_fan_speeds = {}
+
+    def disable_heaters_and_fans(self):
+        if not self.heaters_to_disable and not self.fans_to_disable:
+            return
+        # Disable heaters
+        pheaters = self.printer.lookup_object('heaters')
+        for heater_name in self.heaters_to_disable:
+            try:
+                heater = pheaters.lookup_heater(heater_name)
+                # Save current target
+                self._saved_heater_targets[heater_name] = heater.get_status(0)['target']
+                # Set target to 0
+                heater.set_temp(0.)
+            except Exception as e:
+                logging.warning("Failed to disable heater '%s': %s" % (heater_name, str(e)))
+        # Disable fans
+        for fan_name in self.fans_to_disable:
+            try:
+                fan = self.printer.lookup_object(fan_name)
+                if hasattr(fan, 'get_status') and hasattr(fan, 'set_speed'):
+                    # Save current speed
+                    status = fan.get_status(0)
+                    self._saved_fan_speeds[fan_name] = status.get('speed', 0.)
+                    # Set speed to 0
+                    print_time = self.printer.lookup_object('toolhead').get_last_move_time()
+                    fan.set_speed(print_time, 0.)
+            except Exception as e:
+                logging.warning("Failed to disable fan '%s': %s" % (fan_name, str(e)))
+
+    def restore_heaters_and_fans(self):
+        if not self.heaters_to_disable and not self.fans_to_disable:
+            return
+        # Restore heaters
+        pheaters = self.printer.lookup_object('heaters')
+        for heater_name, target in self._saved_heater_targets.items():
+            try:
+                heater = pheaters.lookup_heater(heater_name)
+                heater.set_temp(target)
+            except Exception as e:
+                logging.warning("Failed to restore heater '%s': %s" % (heater_name, str(e)))
+        self._saved_heater_targets = {}
+        # Restore fans
+        for fan_name, speed in self._saved_fan_speeds.items():
+            try:
+                fan = self.printer.lookup_object(fan_name)
+                if hasattr(fan, 'set_speed'):
+                    print_time = self.printer.lookup_object('toolhead').get_last_move_time()
+                    fan.set_speed(print_time, speed)
+            except Exception as e:
+                logging.warning("Failed to restore fan '%s': %s" % (fan_name, str(e)))
+        self._saved_fan_speeds = {}
+
+
 class LoadCellSampleCollector:
     def __init__(self, printer, load_cell):
         self._printer = printer
@@ -445,6 +509,8 @@ class LoadCell:
                                    minval=MIN_COUNTS_PER_GRAM, default=None)
         self.invert = config.getchoice('sensor_orientation',
                         {'normal': 1., 'inverted': -1.}, default="normal")
+        # Heater and fan control during measurements
+        self.heater_fan_helper = HeaterFanDisableHelper(config)
         LoadCellCommandHelper(config, self)
         # Client support:
         self.clients = ApiClientHelper(printer)
@@ -524,18 +590,24 @@ class LoadCell:
     def avg_counts(self, num_samples=None):
         if num_samples is None:
             num_samples = self.sensor.get_samples_per_second()
-        samples, errors = self.get_collector().collect_min(num_samples)
-        if errors:
-            raise self.printer.command_error(
-                "Sensor reported %i errors while sampling"
-                    % (errors[0] + errors[1]))
-        # check samples for saturated readings
-        range_min, range_max = self.saturation_range()
-        for sample in samples:
-            if sample[2] >= range_max or sample[2] <= range_min:
+        # Disable heaters and fans before sampling
+        self.heater_fan_helper.disable_heaters_and_fans()
+        try:
+            samples, errors = self.get_collector().collect_min(num_samples)
+            if errors:
                 raise self.printer.command_error(
-                    "Some samples are saturated (+/-100%)")
-        return avg(select_column(samples, 2))
+                    "Sensor reported %i errors while sampling"
+                        % (errors[0] + errors[1]))
+            # check samples for saturated readings
+            range_min, range_max = self.saturation_range()
+            for sample in samples:
+                if sample[2] >= range_max or sample[2] <= range_min:
+                    raise self.printer.command_error(
+                        "Some samples are saturated (+/-100%)")
+            return avg(select_column(samples, 2))
+        finally:
+            # Always restore heaters and fans
+            self.heater_fan_helper.restore_heaters_and_fans()
 
     # Provide ongoing force tracking/averaging for status updates
     def _track_force(self, msg):
