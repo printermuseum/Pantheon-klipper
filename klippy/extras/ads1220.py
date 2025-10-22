@@ -95,8 +95,7 @@ class ADS1220:
                                               default='disabled')
         # SPI Setup
         # Require spi_bus to be explicitly specified
-        if config.get('spi_bus', None) is None:
-            raise config.error("ADS1220 config error: spi_bus must be specified")
+        config.get('spi_bus')
         spi_speed = 512000 if self.is_turbo else 256000
         self.spi = bus.MCU_SPI_from_config(config, 1, default_speed=spi_speed)
         self.mcu = mcu = self.spi.get_mcu()
