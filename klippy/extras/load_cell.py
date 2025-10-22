@@ -152,7 +152,7 @@ class LoadCellCommandHelper:
                                   % (int(median_counts), max_dev_counts))
         except Exception:
             gcmd.respond_info("Could not compute median/deviation for samples.")
-        with open('/home/hs3/loadcellraw.csv', 'w+', newline='') as f:
+        with open('/tmp/loadcellraw.csv', 'w+', newline='') as f:
             writer = csv.writer(f)
             writer.writerows(samples)
 
@@ -200,13 +200,13 @@ class LoadCellCommandHelper:
             ax_t.set_xlabel('Time (s)')
             ax_t.set_ylabel('Counts')
 
-            ax_f.plot(freqs, mag, color='C1')
-            ax_f.set_xlim(0, min(sps / 2.0, max(freqs)))
+            ax_f.loglog(freqs, mag, color='C1')
+            ax_f.set_xlim(max(freqs[1], 0.1), min(sps / 2.0, max(freqs)))
             ax_f.set_title('Load Cell - Frequency Domain')
             ax_f.set_xlabel('Frequency (Hz)')
             ax_f.set_ylabel('Amplitude')
 
-            out_file = '/home/hs3/loadcell_spectrum.png'
+            out_file = '/tmp/loadcell_spectrum.png'
             fig.savefig(out_file)
             _plt.close(fig)
             gcmd.respond_info("Spectral plot saved to %s" % out_file)
