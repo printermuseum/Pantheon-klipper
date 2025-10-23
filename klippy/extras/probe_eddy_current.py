@@ -355,9 +355,11 @@ class EddyDescend:
         params = self._param_helper.get_probe_params(gcmd)
         speed = params['probe_speed']
         trigger_retries = params['trigger_retries']
+        disable_tmc_uart = params['disable_tmc_uart']
         # Perform probing move
         phoming = self._printer.lookup_object('homing')
-        trig_pos = phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries)
+        trig_pos = phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries,
+                                       disable_tmc_uart=disable_tmc_uart)
         if not self._trigger_time:
             return trig_pos
         # Extract samples

@@ -7,6 +7,32 @@ import logging
 
 
 ######################################################################
+# Global probing state tracking
+######################################################################
+
+class TMCUartProbingState:
+    def __init__(self):
+        self.is_probing = False
+        self.printer = None
+    
+    def set_probing(self, state):
+        self.is_probing = state
+        if self.printer and state:
+            logging.info("TMC UART: Disabling communication during probing")
+        elif self.printer and not state:
+            logging.info("TMC UART: Re-enabling communication after probing")
+    
+    def get_probing(self):
+        return self.is_probing
+
+# Global instance
+_probing_state = TMCUartProbingState()
+
+def get_tmc_probing_state():
+    return _probing_state
+
+
+######################################################################
 # TMC uart analog mux support
 ######################################################################
 
@@ -225,9 +251,22 @@ class MCU_TMC_uart:
             config, max_addr)
         self.mutex = self.mcu_uart.mutex
         self.tmc_frequency = tmc_frequency
+        # Set up global probing state tracking
+        global _probing_state
+        if _probing_state.printer is None:
+            _probing_state.printer = self.printer
     def get_fields(self):
         return self.fields
     def _do_get_register(self, reg_name):
+        # Skip TMC UART communication during probing to prevent timeouts
+        global _probing_state
+        if _probing_state.get_probing():
+            logging.debug("TMC UART: Skipping register read '%s' during probing" % reg_name)
+            return {
+                'data': 0,
+                '#receive_time': 0.
+            }
+        
         reg = self.name_to_reg[reg_name]
         if self.printer.get_start_args().get('debugoutput') is not None:
             return {
@@ -246,6 +285,12 @@ class MCU_TMC_uart:
     def get_register(self, reg_name):
         return self.get_register_raw(reg_name)['data']
     def set_register(self, reg_name, val, print_time=None):
+        # Skip TMC UART communication during probing to prevent timeouts
+        global _probing_state
+        if _probing_state.get_probing():
+            logging.debug("TMC UART: Skipping register write '%s' during probing" % reg_name)
+            return
+        
         reg = self.name_to_reg[reg_name]
         if self.printer.get_start_args().get('debugoutput') is not None:
             return

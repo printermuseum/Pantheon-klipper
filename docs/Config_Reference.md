@@ -2133,6 +2133,12 @@ z_offset:
 #   restarted after a short delay. If successful probing is not
 #   achieved after the given number of retries then an error is
 #   reported. The default is zero which causes an error to be reported
+#   immediately.
+#disable_tmc_uart_during_probing: True
+#   Whether to disable TMC UART communication during probing moves.
+#   This can help prevent communication timeouts that may occur during
+#   time-sensitive probing operations. The default is True (disabled
+#   during probing).
 #   immediately if the probe is triggered prior to movement.
 #activate_gcode:
 #   A list of G-Code commands to execute prior to each probe attempt.

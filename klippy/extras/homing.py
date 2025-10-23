@@ -9,6 +9,16 @@ HOMING_START_DELAY = 0.001
 ENDSTOP_SAMPLE_TIME = .000015
 ENDSTOP_SAMPLE_COUNT = 4
 
+# Helper to disable TMC UART during probing
+def _set_tmc_probing_state(state):
+    try:
+        from . import tmc_uart
+        probing_state = tmc_uart.get_tmc_probing_state()
+        probing_state.set_probing(state)
+    except:
+        # tmc_uart not available or other error, ignore
+        pass
+
 # Return a completion that completes when all completions in a list complete
 def multi_complete(printer, completions):
     if len(completions) == 1:
@@ -259,41 +269,50 @@ class PrinterHoming:
                 raise self.printer.command_error(
                     "Homing failed due to printer shutdown")
             raise
-    def probing_move(self, mcu_probe, pos, speed, trigger_retries=0):
+    def probing_move(self, mcu_probe, pos, speed, trigger_retries=0, disable_tmc_uart=True):
         endstops = [(mcu_probe, "probe")]
         
-        for retry_count in range(trigger_retries + 1):
-            hmove = HomingMove(self.printer, endstops)
-            try:
-                epos = hmove.homing_move(pos, speed, probe_pos=True)
-            except self.printer.command_error:
-                if self.printer.is_shutdown():
-                    raise self.printer.command_error(
-                        "Probing failed due to printer shutdown")
-                raise
-            
-            # Check if probe was triggered prior to movement
-            if hmove.check_no_movement() is not None:
-                if retry_count < trigger_retries:
-                    # Log the retry attempt
-                    logging.info("Probe triggered prior to movement, retrying (%d/%d)" 
-                                % (retry_count + 1, trigger_retries))
-                    # Wait a moment before retry using reactor
-                    reactor = self.printer.get_reactor()
-                    reactor.pause(reactor.monotonic() + 0.1)
-                    continue
-                else:
-                    # All retries exhausted, raise the error
-                    raise self.printer.command_error(
-                        "Probe triggered prior to movement after %d retries" 
-                        % trigger_retries if trigger_retries > 0 
-                        else "Probe triggered prior to movement")
-            
-            # Success, return the position
-            return epos
+        # Disable TMC UART communication during probing if requested
+        if disable_tmc_uart:
+            _set_tmc_probing_state(True)
         
-        # This should never be reached, but just in case
-        return epos
+        try:
+            for retry_count in range(trigger_retries + 1):
+                hmove = HomingMove(self.printer, endstops)
+                try:
+                    epos = hmove.homing_move(pos, speed, probe_pos=True)
+                except self.printer.command_error:
+                    if self.printer.is_shutdown():
+                        raise self.printer.command_error(
+                            "Probing failed due to printer shutdown")
+                    raise
+                
+                # Check if probe was triggered prior to movement
+                if hmove.check_no_movement() is not None:
+                    if retry_count < trigger_retries:
+                        # Log the retry attempt
+                        logging.info("Probe triggered prior to movement, retrying (%d/%d)" 
+                                    % (retry_count + 1, trigger_retries))
+                        # Wait a moment before retry using reactor
+                        reactor = self.printer.get_reactor()
+                        reactor.pause(reactor.monotonic() + 0.1)
+                        continue
+                    else:
+                        # All retries exhausted, raise the error
+                        raise self.printer.command_error(
+                            "Probe triggered prior to movement after %d retries" 
+                            % trigger_retries if trigger_retries > 0 
+                            else "Probe triggered prior to movement")
+                
+                # Success, return the position
+                return epos
+            
+            # This should never be reached, but just in case
+            return epos
+        finally:
+            # Re-enable TMC UART communication after probing if it was disabled
+            if disable_tmc_uart:
+                _set_tmc_probing_state(False)
     def cmd_G28(self, gcmd):
         # Move to origin
         axes = []
