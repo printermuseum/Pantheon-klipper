@@ -46,14 +46,18 @@ class LoadCellTmcCoordination:
         reactor = self.printer.get_reactor()
         start_time = reactor.monotonic()
         
-        while not self.mutex.try_acquire():
+        # Check if mutex is already locked and wait with timeout
+        while self.mutex.test():  # test() returns True if locked
             current_time = reactor.monotonic()
             if current_time - start_time > self.probe_timeout:
                 raise self.printer.command_error(
                     "Load cell probing blocked by TMC UART operations - timeout after %.1fs" 
                     % self.probe_timeout)
+            # Wait a short time before checking again
             reactor.pause(current_time + 0.01)  # Wait 10ms before retry
         
+        # Now acquire the mutex (should be immediate since we checked it's free)
+        self.mutex.acquire()
         self.is_probing = True
     
     def release_from_probing(self):
@@ -66,16 +70,20 @@ class LoadCellTmcCoordination:
         reactor = self.printer.get_reactor()
         start_time = reactor.monotonic()
         
-        while not self.mutex.try_acquire():
+        # Check if mutex is already locked and wait with timeout
+        while self.mutex.test():  # test() returns True if locked
             current_time = reactor.monotonic()
             if current_time - start_time > self.tmc_timeout:
                 # Instead of hard error, log warning and skip the operation
                 import logging
                 logging.warning("TMC UART operation skipped - load cell probing in progress")
                 return False  # Indicate operation was skipped
+            # Wait a short time before checking again
             reactor.pause(current_time + 0.01)  # Wait 10ms before retry
         
-        return True  # Indicate operation can proceed
+        # Now acquire the mutex (should be immediate since we checked it's free)
+        self.mutex.acquire()
+        return True  # Successfully acquired
     
     def release_from_tmc_uart(self):
         """Release mutex after TMC UART operations"""
