@@ -641,6 +641,15 @@ class LoadCellPrinterProbe:
         except:
             raise cfg_error("[load_cell_probe] requires the NumPy module")
         self._printer = config.get_printer()
+
+        # Initialize TMC monitoring pause functionality (provides utility commands for strain gauge load probing)
+        try:
+            from . import tmc_pause
+            tmc_pause.get_tmc_monitoring_pause(self._printer)
+        except:
+            # TMC pause functionality is optional
+            pass
+            
         # Sensor types supported by load_cell_probe
         sensors = {}
         sensors.update(hx71x.HX71X_SENSOR_TYPES)
