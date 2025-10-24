@@ -358,6 +358,19 @@ The heater recovery waiting ensures that your printer returns to stable
 operating temperatures before continuing with printing operations, preventing
 temperature-related issues like poor first layer adhesion.
 
+#### Per-Command Override
+
+You can override the heater recovery waiting behavior for individual PROBE
+commands using the `WAIT_FOR_HEATER_RECOVERY` parameter:
+
+```
+PROBE WAIT_FOR_HEATER_RECOVERY=0  # Skip heater recovery waiting for this probe
+PROBE WAIT_FOR_HEATER_RECOVERY=1  # Force heater recovery waiting for this probe
+```
+
+This allows you to skip the heater recovery waiting when you need faster
+probing operations or force it when you need to ensure thermal stability.
+
 ### Temperature Compensation for Nozzle Growth
 
 If you are probing at a safe temperature, the nozzle will expand after

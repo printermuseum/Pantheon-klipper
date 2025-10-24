@@ -421,12 +421,19 @@ class LoadCellProbingMove:
         collector.start_collecting(min_time=print_time)
         return collector
 
-    def _restore_heaters_with_wait(self):
+    def _restore_heaters_with_wait(self, gcmd=None):
         """Restore heaters and optionally wait for temperature recovery"""
         self._load_cell.heater_disable_helper.restore_heaters()
         
+        # Check if heater recovery waiting should be done
+        should_wait = self._config_helper.should_wait_for_heater_recovery()
+        
+        # Allow G-code command to override the default setting
+        if gcmd is not None:
+            should_wait = gcmd.get_int('WAIT_FOR_HEATER_RECOVERY', should_wait, minval=0, maxval=1)
+        
         # Wait for temperature recovery if enabled
-        if self._config_helper.should_wait_for_heater_recovery():
+        if should_wait:
             tolerance = self._config_helper.get_heater_recovery_tolerance()
             timeout = self._config_helper.get_heater_recovery_timeout()
             self._load_cell.heater_disable_helper.wait_for_temperature_recovery(tolerance, timeout)
@@ -450,7 +457,7 @@ class LoadCellProbingMove:
         finally:
             # Restore heaters after taring (if requested)
             if manage_heaters:
-                self._restore_heaters_with_wait()
+                self._restore_heaters_with_wait(gcmd)
 
     def _home_start(self, print_time):
         # start trsync
@@ -504,7 +511,7 @@ class LoadCellProbingMove:
             return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries), collector
         finally:
             # Restore heaters after the probing completes
-            self._restore_heaters_with_wait()
+            self._restore_heaters_with_wait(gcmd)
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
@@ -519,7 +526,7 @@ class LoadCellProbingMove:
             return self.home_wait(print_time + timeout)
         finally:
             # Restore heaters after the test completes
-            self._restore_heaters_with_wait()
+            self._restore_heaters_with_wait(gcmd)
 
     def get_status(self, eventtime):
         return {
