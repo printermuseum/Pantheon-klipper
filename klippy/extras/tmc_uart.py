@@ -241,14 +241,62 @@ class MCU_TMC_uart:
                 return val
         raise self.printer.command_error(
             "Unable to read tmc uart '%s' register %s" % (self.name, reg_name))
+    
+    def _is_critical_read(self, reg_name):
+        """Determine if a register read is critical for machine operation
+        
+        Non-critical reads (can be skipped during probing):
+        - DRV_STATUS (for periodic status monitoring)
+        - GSTAT (for periodic status monitoring) 
+        - Temperature related registers
+        - Stallguard monitoring registers
+        
+        Critical reads (essential for operation):
+        - IFCNT (for write verification)
+        - Configuration registers during setup
+        """
+        # Status monitoring registers that can be skipped
+        non_critical_registers = {
+            'DRV_STATUS', 'GSTAT', 'SG_RESULT', 'SG4_RESULT', 
+            'ADC_TEMP', 'ADC_VSUPPLY', 'ADC_I', 'OTP_READ'
+        }
+        
+        # IFCNT is critical for write operations verification
+        if reg_name == 'IFCNT':
+            return True
+            
+        # Status monitoring registers are non-critical
+        if reg_name in non_critical_registers:
+            return False
+            
+        # All other registers default to critical
+        return True
+    
+    def _get_dummy_register_value(self, reg_name):
+        """Provide reasonable dummy values for non-critical registers during probing"""
+        # Common status register dummy values
+        dummy_values = {
+            'DRV_STATUS': 0x80000000,  # Basic "OK" status
+            'GSTAT': 0,                # No errors
+            'SG_RESULT': 0,            # No stallguard data
+            'SG4_RESULT': 0,           # No stallguard data
+            'ADC_TEMP': 2038,          # ~25°C equivalent
+            'ADC_VSUPPLY': 0,          # No supply monitoring
+            'ADC_I': 0,                # No current monitoring
+            'OTP_READ': 0,             # No OTP data
+        }
+        
+        return dummy_values.get(reg_name, 0)
     def get_register_raw(self, reg_name):
         # Coordinate with load cell probing operations
         coordination = None
         can_proceed = True
+        is_critical_operation = self._is_critical_read(reg_name)
+        
         try:
             from . import load_cell
             coordination = load_cell.get_load_cell_tmc_coordination(self.printer)
-            can_proceed = coordination.acquire_for_tmc_uart()
+            can_proceed = coordination.acquire_for_tmc_uart(is_critical=is_critical_operation)
         except:
             # load_cell module not available or coordination not needed
             coordination = None
@@ -256,11 +304,11 @@ class MCU_TMC_uart:
         
         try:
             if not can_proceed:
-                # Return cached/default data if blocked by probing
+                # Return cached/dummy data for non-critical operations
                 import logging
                 logging.debug("TMC UART read '%s' skipped during probing" % reg_name)
                 return {
-                    'data': 0,
+                    'data': self._get_dummy_register_value(reg_name),
                     '#receive_time': 0.
                 }
             

@@ -208,6 +208,20 @@ class TMCErrorCheck:
             if cleared_flags & reset_mask:
                 return True
         return False
+    def _pause_status_monitoring(self):
+        """Temporarily pause status monitoring for load cell coordination"""
+        if self.check_timer is not None:
+            self.printer.get_reactor().unregister_timer(self.check_timer)
+            self.paused_timer = self.check_timer
+            self.check_timer = None
+    def _resume_status_monitoring(self):
+        """Resume status monitoring after load cell coordination"""
+        if hasattr(self, 'paused_timer') and self.paused_timer is not None:
+            reactor = self.printer.get_reactor()
+            curtime = reactor.monotonic()
+            self.check_timer = reactor.register_timer(self._do_periodic_check,
+                                                      curtime + 0.1)  # Resume quickly
+            self.paused_timer = None
     def get_status(self, eventtime=None):
         if self.check_timer is None:
             return {'drv_status': None, 'temperature': None}
@@ -310,6 +324,18 @@ class TMCStallguardDump:
             samples = self.samples
             self.samples = []
             return {"data": samples}
+    def _pause_status_monitoring(self):
+        """Temporarily pause stallguard monitoring for load cell coordination"""
+        if self.query_timer is not None:
+            self.printer.get_reactor().unregister_timer(self.query_timer)
+            self.paused_timer = self.query_timer
+            self.query_timer = None
+    def _resume_status_monitoring(self):
+        """Resume stallguard monitoring after load cell coordination"""
+        if hasattr(self, 'paused_timer') and self.paused_timer is not None:
+            reactor = self.printer.get_reactor()
+            self.query_timer = reactor.register_timer(self._query_tmc, reactor.NOW)
+            self.paused_timer = None
 
 
 ######################################################################

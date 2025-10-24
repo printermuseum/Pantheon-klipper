@@ -35,11 +35,14 @@ class LoadCellTmcCoordination:
         # Default timeouts - can be overridden by config
         self.tmc_timeout = 2.0  # TMC operations timeout after 2 seconds
         self.probe_timeout = 5.0  # Probing timeout after 5 seconds
+        # Control which TMC operations are allowed during probing
+        self.skip_status_reads = True  # Skip non-critical status reads by default
         
         # Apply config overrides if provided
         if config is not None:
             self.tmc_timeout = config.getfloat('tmc_uart_timeout', 2.0, minval=0.5, maxval=10.0)
             self.probe_timeout = config.getfloat('probe_coordination_timeout', 5.0, minval=1.0, maxval=30.0)
+            self.skip_status_reads = config.getboolean('skip_tmc_status_during_probing', True)
     
     def acquire_for_probing(self):
         """Acquire mutex for probing operations with timeout"""
@@ -59,15 +62,34 @@ class LoadCellTmcCoordination:
         # Now acquire the mutex using context manager protocol
         self.mutex.__enter__()  # This is what lock() calls
         self.is_probing = True
+        
+        # Optionally pause TMC monitoring entirely to reduce UART traffic
+        if self.skip_status_reads:
+            self.pause_tmc_monitoring()
     
     def release_from_probing(self):
         """Release mutex after probing operations"""
+        # Resume TMC monitoring if it was paused
+        if self.skip_status_reads:
+            self.resume_tmc_monitoring()
+            
         self.is_probing = False
         self.mutex.__exit__(None, None, None)  # This is what unlock() calls
     
-    def acquire_for_tmc_uart(self):
-        """Acquire mutex for TMC UART operations with timeout"""
+    def acquire_for_tmc_uart(self, is_critical=True):
+        """Acquire mutex for TMC UART operations with timeout
+        
+        Args:
+            is_critical: If True, waits with timeout. If False, returns immediately if blocked.
+        """
         reactor = self.printer.get_reactor()
+        
+        # For non-critical operations, return immediately if mutex is locked
+        if not is_critical and self.mutex.test():
+            import logging
+            logging.debug("TMC UART status operation skipped - load cell probing in progress")
+            return False
+        
         start_time = reactor.monotonic()
         
         # Check if mutex is already locked and wait with timeout
@@ -76,7 +98,10 @@ class LoadCellTmcCoordination:
             if current_time - start_time > self.tmc_timeout:
                 # Instead of hard error, log warning and skip the operation
                 import logging
-                logging.warning("TMC UART operation skipped - load cell probing in progress")
+                if is_critical:
+                    logging.warning("Critical TMC UART operation skipped - load cell probing in progress")
+                else:
+                    logging.debug("TMC UART status operation skipped - load cell probing in progress")
                 return False  # Indicate operation was skipped
             # Wait a short time before checking again
             reactor.pause(current_time + 0.01)  # Wait 10ms before retry
@@ -92,6 +117,30 @@ class LoadCellTmcCoordination:
     def get_probing_status(self):
         """Check if probing is currently active"""
         return self.is_probing
+    
+    def should_skip_tmc_status(self):
+        """Check if TMC status operations should be skipped"""
+        return self.skip_status_reads and self.is_probing
+    
+    def pause_tmc_monitoring(self):
+        """Temporarily pause TMC monitoring timers during critical operations"""
+        try:
+            # Find and pause TMC status monitoring
+            for obj_name, obj in self.printer.lookup_objects():
+                if hasattr(obj, '_pause_status_monitoring'):
+                    obj._pause_status_monitoring()
+        except:
+            pass  # Ignore errors if TMC objects don't support pausing
+    
+    def resume_tmc_monitoring(self):
+        """Resume TMC monitoring timers after critical operations"""
+        try:
+            # Find and resume TMC status monitoring
+            for obj_name, obj in self.printer.lookup_objects():
+                if hasattr(obj, '_resume_status_monitoring'):
+                    obj._resume_status_monitoring()
+        except:
+            pass  # Ignore errors if TMC objects don't support resuming
 
 # Global coordination instance
 _tmc_coordination = None
