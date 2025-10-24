@@ -124,6 +124,7 @@ class ProbeCommandHelper:
         
         # For load cell probes, set up force data collection
         load_cell = None
+        load_cell_probe = None
         # Try to find the load cell probe in printer objects
         try:
             load_cell_probe = self.printer.lookup_object(f'load_cell_probe')
@@ -135,6 +136,7 @@ class ProbeCommandHelper:
         except Exception as e:
             gcmd.respond_info("Note: Could not start load cell collection: %s" % str(e))
             load_cell = None
+            load_cell_probe = None
         # Create dummy gcmd with SAMPLES=1
         fo_params = dict(gcmd.get_command_parameters())
         fo_params['SAMPLES'] = '1'
@@ -168,11 +170,73 @@ class ProbeCommandHelper:
                         import matplotlib
                         matplotlib.use('Agg')
                         import matplotlib.pyplot as plt
+                        try:
+                            from scipy import signal
+                            has_scipy = True
+                        except ImportError:
+                            has_scipy = False
                         
                         # Extract time and raw counts data
                         times = [s[0] for s in samples]
                         counts = [s[2] for s in samples]  # raw ADC counts
                         forces = [load_cell.counts_to_grams(c) for c in counts]
+                        
+                        # Apply SOS filter if load cell probe is available and scipy is installed
+                        filtered_forces = None
+                        if load_cell_probe is not None and has_scipy:
+                            try:
+                                # Get the filter design from the load cell probe
+                                mcu_probe = getattr(load_cell_probe, '_mcu_load_cell_probe', None)
+                                if mcu_probe is not None:
+                                    sos_filter_inst = getattr(mcu_probe, '_sos_filter', None)
+                                    if sos_filter_inst is not None:
+                                        # Get the active filter configuration
+                                        fixed_filter = sos_filter_inst._filter
+                                        if fixed_filter.get_num_sections() > 0:
+                                            # Convert fixed point filter back to float for scipy
+                                            filter_sections = []
+                                            initial_state = []
+                                            
+                                            coeff_int_bits = fixed_filter.get_coeff_int_bits()
+                                            value_int_bits = fixed_filter.get_value_int_bits()
+                                            coeff_scale = 2.0 ** (32 - 1 - coeff_int_bits)
+                                            value_scale = 2.0 ** (32 - 1 - value_int_bits)
+                                            
+                                            for section in fixed_filter.get_filter_sections():
+                                                # Convert 5-element fixed point section back to 6-element scipy format
+                                                # section format: [b0, b1, b2, a1, a2] (a0=1.0 is omitted)
+                                                scipy_section = [
+                                                    section[0] / coeff_scale,  # b0
+                                                    section[1] / coeff_scale,  # b1  
+                                                    section[2] / coeff_scale,  # b2
+                                                    1.0,                       # a0 (always 1.0)
+                                                    section[3] / coeff_scale,  # a1
+                                                    section[4] / coeff_scale   # a2
+                                                ]
+                                                filter_sections.append(scipy_section)
+                                            
+                                            for state in fixed_filter.get_initial_state():
+                                                # Convert fixed point state back to float
+                                                float_state = [
+                                                    state[0] / value_scale,
+                                                    state[1] / value_scale
+                                                ]
+                                                initial_state.append(float_state)
+                                            
+                                            # Apply the filter to raw counts
+                                            if filter_sections:
+                                                # Convert raw counts to force values, then apply filter
+                                                force_array = np.array(forces)
+                                                if len(initial_state) > 0:
+                                                    # Scale initial state by first sample value
+                                                    zi = np.array(initial_state) * force_array[0]
+                                                    filtered_force_array, _ = signal.sosfilt(filter_sections, force_array, zi=zi)
+                                                else:
+                                                    filtered_force_array = signal.sosfilt(filter_sections, force_array)
+                                                filtered_forces = filtered_force_array.tolist()
+                                                gcmd.respond_info("Applied SOS filter with %d sections to force data" % len(filter_sections))
+                            except Exception as e:
+                                gcmd.respond_info("Could not apply SOS filter: %s" % str(e))
                         
                         # Compute sample rate and prepare signal
                         n = len(counts)
@@ -192,7 +256,10 @@ class ProbeCommandHelper:
                         fig, (ax1, ax2,) = plt.subplots(2, 1, figsize=(10, 12))
                         
                         # Time domain plot (force)
-                        ax1.plot(times, forces)
+                        ax1.plot(times, forces, label='Raw Force', alpha=0.7)
+                        if filtered_forces is not None:
+                            ax1.plot(times, filtered_forces, label='SOS Filtered Force', linewidth=2)
+                            ax1.legend()
                         ax1.set_title('Load Cell Force vs Time')
                         ax1.set_xlabel('Time (s)')
                         ax1.set_ylabel('Force (g)')
@@ -214,7 +281,7 @@ class ProbeCommandHelper:
                         gcmd.respond_info("Load cell analysis plot saved to /tmp/probe_accuracy.png")
                         
                         # Report key statistics
-                        gcmd.respond_info(
+                        stats_msg = (
                             "Load cell statistics:\n"
                             "Samples collected: %d\n"
                             "Sample rate: %.1f Hz\n"
@@ -224,6 +291,12 @@ class ProbeCommandHelper:
                                 min(forces), max(forces),
                                 np.mean(forces)
                             ))
+                        
+                        if filtered_forces is not None:
+                            stats_msg += "\nFiltered force range: %.1f to %.1f g\nFiltered mean force: %.1f g" % (
+                                min(filtered_forces), max(filtered_forces), np.mean(filtered_forces))
+                        
+                        gcmd.respond_info(stats_msg)
                         
                     except ImportError:
                         gcmd.respond_info("Could not generate plots - numpy/matplotlib not available")
