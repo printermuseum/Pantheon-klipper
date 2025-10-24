@@ -56,14 +56,14 @@ class LoadCellTmcCoordination:
             # Wait a short time before checking again
             reactor.pause(current_time + 0.01)  # Wait 10ms before retry
         
-        # Now acquire the mutex (should be immediate since we checked it's free)
-        self.mutex.acquire()
+        # Now acquire the mutex using context manager protocol
+        self.mutex.__enter__()  # This is what lock() calls
         self.is_probing = True
     
     def release_from_probing(self):
         """Release mutex after probing operations"""
         self.is_probing = False
-        self.mutex.release()
+        self.mutex.__exit__(None, None, None)  # This is what unlock() calls
     
     def acquire_for_tmc_uart(self):
         """Acquire mutex for TMC UART operations with timeout"""
@@ -81,13 +81,13 @@ class LoadCellTmcCoordination:
             # Wait a short time before checking again
             reactor.pause(current_time + 0.01)  # Wait 10ms before retry
         
-        # Now acquire the mutex (should be immediate since we checked it's free)
-        self.mutex.acquire()
+        # Now acquire the mutex using context manager protocol
+        self.mutex.__enter__()  # This is what lock() calls
         return True  # Successfully acquired
     
     def release_from_tmc_uart(self):
         """Release mutex after TMC UART operations"""
-        self.mutex.release()
+        self.mutex.__exit__(None, None, None)  # This is what unlock() calls
     
     def get_probing_status(self):
         """Check if probing is currently active"""
