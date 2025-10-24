@@ -137,3 +137,7 @@ def get_tmc_monitoring_pause(printer):
     if _tmc_monitoring_pause is None:
         _tmc_monitoring_pause = TMCMonitoringPause(printer)
     return _tmc_monitoring_pause
+
+def load_config(config):
+    """Load the TMC pause module to make commands available"""
+    return get_tmc_monitoring_pause(config.get_printer())

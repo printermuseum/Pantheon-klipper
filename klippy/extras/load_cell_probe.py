@@ -615,10 +615,11 @@ class LoadCellPrinterProbe:
         # Initialize TMC monitoring pause functionality (provides utility commands for strain gauge load probing)
         try:
             from . import tmc_pause
-            tmc_pause.get_tmc_monitoring_pause(self._printer)
-        except:
+            tmc_pause_obj = tmc_pause.get_tmc_monitoring_pause(self._printer)
+            logging.info("TMC monitoring pause commands loaded successfully")
+        except Exception as e:
             # TMC pause functionality is optional
-            pass
+            logging.warning("Failed to load TMC monitoring pause functionality: %s", e)
             
         # Sensor types supported by load_cell_probe
         sensors = {}
