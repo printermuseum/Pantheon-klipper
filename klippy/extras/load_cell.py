@@ -390,6 +390,43 @@ class HeaterDisableHelper:
                 logging.warning("Failed to restore heater '%s': %s" % (heater_name, str(e)))
         self._saved_heater_targets = {}
 
+    def wait_for_temperature_recovery(self, tolerance=2.0, timeout=300.0):
+        """Wait for heaters to reach their target temperatures after being restored"""
+        if not self.heaters_to_disable:
+            return
+            
+        pheaters = self.printer.lookup_object('heaters')
+        reactor = self.printer.get_reactor()
+        start_time = reactor.monotonic()
+        
+        # Wait for all heaters to reach target temperature
+        while True:
+            current_time = reactor.monotonic()
+            if current_time - start_time > timeout:
+                logging.warning("Timeout waiting for heaters to reach target temperature")
+                break
+                
+            all_ready = True
+            for heater_name in self.heaters_to_disable:
+                try:
+                    heater = pheaters.lookup_heater(heater_name)
+                    status = heater.get_status(current_time)
+                    target = status['target']
+                    temp = status['temperature']
+                    
+                    # Only wait if heater is supposed to be on (target > 0)
+                    if target > 0 and abs(temp - target) > tolerance:
+                        all_ready = False
+                        break
+                except Exception as e:
+                    logging.warning("Failed to check heater '%s' status: %s" % (heater_name, str(e)))
+                    
+            if all_ready:
+                break
+                
+            # Small pause to avoid busy waiting
+            reactor.pause(current_time + 1.0)
+
 
 class LoadCellSampleCollector:
     def __init__(self, printer, load_cell):

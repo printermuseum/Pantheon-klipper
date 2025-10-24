@@ -5236,6 +5236,19 @@ sensor_type:
 #   The rime in seconds used for taring the load_cell before each probe. The
 #   default value is: 4 / 60 = 0.066. This collects samples from 4 cycles of
 #   60Hz mains power to cancel power line noise.
+#wait_for_heater_recovery: True
+#   Whether to wait for heaters to reach their target temperatures after being
+#   restored following a probing operation. When True, the system will wait for
+#   all disabled heaters to reach their target temperatures within the specified
+#   tolerance before continuing. Default: True
+#heater_recovery_tolerance: 2.0
+#   Temperature tolerance in degrees Celsius for considering a heater "ready"
+#   after restoration. The system will wait until all heaters are within this
+#   tolerance of their target temperatures. Default: 2.0
+#heater_recovery_timeout: 300.0
+#   Maximum time in seconds to wait for heater temperature recovery. If heaters
+#   do not reach their target temperatures within this timeout, the operation
+#   will continue with a warning logged. Default: 300.0 (5 minutes)
 #z_offset:
 #speed:
 #samples:

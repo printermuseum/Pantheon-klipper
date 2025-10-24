@@ -253,6 +253,10 @@ class LoadCellProbeConfigHelper:
         # triggering options
         self._trigger_force_param = intParamHelper(config, 'trigger_force',
             default=75, minval=10, maxval=5000)
+        # heater recovery options
+        self._wait_for_heater_recovery = config.getboolean('wait_for_heater_recovery', True)
+        self._heater_recovery_tolerance = config.getfloat('heater_recovery_tolerance', 2.0, minval=0.1, maxval=10.0)
+        self._heater_recovery_timeout = config.getfloat('heater_recovery_timeout', 300.0, minval=10.0, maxval=1800.0)
 
     def get_tare_samples(self, gcmd=None):
         tare_time = self._tare_time_param.get(gcmd)
@@ -264,6 +268,15 @@ class LoadCellProbeConfigHelper:
 
     def get_rest_time(self):
         return self._rest_time
+
+    def should_wait_for_heater_recovery(self):
+        return self._wait_for_heater_recovery
+
+    def get_heater_recovery_tolerance(self):
+        return self._heater_recovery_tolerance
+
+    def get_heater_recovery_timeout(self):
+        return self._heater_recovery_timeout
 
     # calculate 1/counts_per_gram in Q2 fixed point
     def get_grams_per_count(self):
@@ -408,6 +421,16 @@ class LoadCellProbingMove:
         collector.start_collecting(min_time=print_time)
         return collector
 
+    def _restore_heaters_with_wait(self):
+        """Restore heaters and optionally wait for temperature recovery"""
+        self._load_cell.heater_disable_helper.restore_heaters()
+        
+        # Wait for temperature recovery if enabled
+        if self._config_helper.should_wait_for_heater_recovery():
+            tolerance = self._config_helper.get_heater_recovery_tolerance()
+            timeout = self._config_helper.get_heater_recovery_timeout()
+            self._load_cell.heater_disable_helper.wait_for_temperature_recovery(tolerance, timeout)
+
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
     def _pause_and_tare(self, gcmd, manage_heaters=True):
@@ -427,7 +450,7 @@ class LoadCellProbingMove:
         finally:
             # Restore heaters after taring (if requested)
             if manage_heaters:
-                self._load_cell.heater_disable_helper.restore_heaters()
+                self._restore_heaters_with_wait()
 
     def _home_start(self, print_time):
         # start trsync
@@ -481,7 +504,7 @@ class LoadCellProbingMove:
             return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries), collector
         finally:
             # Restore heaters after the probing completes
-            self._load_cell.heater_disable_helper.restore_heaters()
+            self._restore_heaters_with_wait()
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
@@ -496,7 +519,7 @@ class LoadCellProbingMove:
             return self.home_wait(print_time + timeout)
         finally:
             # Restore heaters after the test completes
-            self._load_cell.heater_disable_helper.restore_heaters()
+            self._restore_heaters_with_wait()
 
     def get_status(self, eventtime):
         return {
