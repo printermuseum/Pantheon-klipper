@@ -140,9 +140,23 @@ class ZTilt:
                                desc=self.cmd_Z_TILT_ADJUST_help)
     cmd_Z_TILT_ADJUST_help = "Adjust the Z tilt"
     def cmd_Z_TILT_ADJUST(self, gcmd):
-        self.z_status.reset()
-        self.retry_helper.start(gcmd)
-        self.probe_helper.start_probe(gcmd)
+        # Pause TMC monitoring during Z tilt adjustment
+        tmc_pause = None
+        try:
+            from . import tmc_pause
+            tmc_pause = tmc_pause.get_tmc_monitoring_pause(self.printer)
+            tmc_pause.pause_monitoring("Z tilt adjustment")
+        except:
+            pass  # Ignore if TMC pause not available
+            
+        try:
+            self.z_status.reset()
+            self.retry_helper.start(gcmd)
+            self.probe_helper.start_probe(gcmd)
+        finally:
+            # Always resume TMC monitoring when done
+            if tmc_pause is not None:
+                tmc_pause.resume_monitoring()
     def probe_finalize(self, offsets, positions):
         # Setup for coordinate descent analysis
         z_offset = offsets[2]

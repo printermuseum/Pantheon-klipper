@@ -91,7 +91,21 @@ class LoadCellCommandHelper:
 
     cmd_CALIBRATE_LOAD_CELL_help = "Start interactive calibration tool"
     def cmd_LOAD_CELL_CALIBRATE(self, gcmd):
-        LoadCellGuidedCalibrationHelper(self.printer, self.load_cell)
+        # Pause TMC monitoring during load cell calibration
+        tmc_pause = None
+        try:
+            from . import tmc_pause
+            tmc_pause = tmc_pause.get_tmc_monitoring_pause(self.printer)
+            tmc_pause.pause_monitoring("load cell calibration")
+        except:
+            pass  # Ignore if TMC pause not available
+            
+        try:
+            LoadCellGuidedCalibrationHelper(self.printer, self.load_cell)
+        finally:
+            # Always resume TMC monitoring when done
+            if tmc_pause is not None:
+                tmc_pause.resume_monitoring()
 
     cmd_LOAD_CELL_READ_help = "Take a reading from the load cell"
     def cmd_LOAD_CELL_READ(self, gcmd):
@@ -107,119 +121,133 @@ class LoadCellCommandHelper:
 
     cmd_LOAD_CELL_DIAGNOSTIC_help = "Check the health of the load cell"
     def cmd_LOAD_CELL_DIAGNOSTIC(self, gcmd):
-        gcmd.respond_info("Collecting load cell data for 10 seconds...")
-        # Disable heaters before diagnostic collection
-        self.load_cell.heater_disable_helper.disable_heaters()
+        # Pause TMC monitoring during load cell diagnostic
+        tmc_pause = None
         try:
-            collector = self.load_cell.get_collector()
-            reactor = self.printer.get_reactor()
-            collector.start_collecting()
-            reactor.pause(reactor.monotonic() + 10.)
-            samples, errors = collector.stop_collecting()
+            from . import tmc_pause
+            tmc_pause = tmc_pause.get_tmc_monitoring_pause(self.printer)
+            tmc_pause.pause_monitoring("load cell diagnostic")
+        except:
+            pass  # Ignore if TMC pause not available
+            
+        try:
+            gcmd.respond_info("Collecting load cell data for 10 seconds...")
+            # Disable heaters before diagnostic collection
+            self.load_cell.heater_disable_helper.disable_heaters()
+            try:
+                collector = self.load_cell.get_collector()
+                reactor = self.printer.get_reactor()
+                collector.start_collecting()
+                reactor.pause(reactor.monotonic() + 10.)
+                samples, errors = collector.stop_collecting()
+            finally:
+                # Restore heaters after collection
+                self.load_cell.heater_disable_helper.restore_heaters()
         finally:
-            # Restore heaters after collection
-            self.load_cell.heater_disable_helper.restore_heaters()
+            # Always resume TMC monitoring when done
+            if tmc_pause is not None:
+                tmc_pause.resume_monitoring()
         
-        if errors:
-            gcmd.respond_info("Sensor reported errors: %i errors,"
-                              " %i overflows" % (errors[0], errors[1]))
-        else:
-            gcmd.respond_info("Sensor reported no errors")
-        if not samples:
-            raise gcmd.error("No samples returned from sensor!")
-        counts = select_column(samples, 2)
-        range_min, range_max = self.load_cell.saturation_range()
-        good_count = 0
-        saturation_count = 0
-        for sample in counts:
-            if sample >= range_max or sample <= range_min:
-                saturation_count += 1
+            if errors:
+                gcmd.respond_info("Sensor reported errors: %i errors,"
+                                  " %i overflows" % (errors[0], errors[1]))
             else:
-                good_count += 1
-        gcmd.respond_info("Samples Collected: %i" % (len(samples)))
-        if len(samples) > 2:
-            sensor_sps = self.load_cell.sensor.get_samples_per_second()
-            sps = float(len(samples)) / (samples[-1][0] - samples[0][0])
-            gcmd.respond_info("Measured samples per second: %.1f, "
-                              "configured: %.1f" % (sps, sensor_sps))
-        gcmd.respond_info("Good samples: %i, Saturated samples: %i, Unique"
-                          " values: %i" % (good_count, saturation_count,
-                          len(set(counts))))
+                gcmd.respond_info("Sensor reported no errors")
+            if not samples:
+                raise gcmd.error("No samples returned from sensor!")
+            counts = select_column(samples, 2)
+            range_min, range_max = self.load_cell.saturation_range()
+            good_count = 0
+            saturation_count = 0
+            for sample in counts:
+                if sample >= range_max or sample <= range_min:
+                    saturation_count += 1
+                else:
+                    good_count += 1
+            gcmd.respond_info("Samples Collected: %i" % (len(samples)))
+            if len(samples) > 2:
+                sensor_sps = self.load_cell.sensor.get_samples_per_second()
+                sps = float(len(samples)) / (samples[-1][0] - samples[0][0])
+                gcmd.respond_info("Measured samples per second: %.1f, "
+                                  "configured: %.1f" % (sps, sensor_sps))
+            gcmd.respond_info("Good samples: %i, Saturated samples: %i, Unique"
+                              " values: %i" % (good_count, saturation_count,
+                              len(set(counts))))
 
-        # Report median and maximum deviation from median (counts and % of median)
-        try:
-            median_counts = statistics.median(counts)
-            # Use absolute integer counts for display
-            max_dev_counts = max(abs(int(c - median_counts)) for c in counts)
-            if median_counts != 0:
-                max_dev_pct_of_median = (float(max_dev_counts) / float(abs(median_counts))) * 100.0
-                gcmd.respond_info("Median counts: %i, Max change from median: %i counts (%.2f%% of median)"
-                                  % (int(median_counts), max_dev_counts, max_dev_pct_of_median))
+            # Report median and maximum deviation from median (counts and % of median)
+            try:
+                median_counts = statistics.median(counts)
+                # Use absolute integer counts for display
+                max_dev_counts = max(abs(int(c - median_counts)) for c in counts)
+                if median_counts != 0:
+                    max_dev_pct_of_median = (float(max_dev_counts) / float(abs(median_counts))) * 100.0
+                    gcmd.respond_info("Median counts: %i, Max change from median: %i counts (%.2f%% of median)"
+                                      % (int(median_counts), max_dev_counts, max_dev_pct_of_median))
+                else:
+                    gcmd.respond_info("Median counts: %i, Max change from median: %i counts (N/A%% of median)"
+                                      % (int(median_counts), max_dev_counts))
+            except Exception:
+                gcmd.respond_info("Could not compute median/deviation for samples.")
+            with open('/tmp/loadcellraw.csv', 'w+', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerows(samples)
+
+            # --- Spectral analysis & plotting ---
+            try:
+                import numpy as _np
+                import matplotlib
+                # Use a non-interactive backend so this works on headless Linux systems
+                matplotlib.use('Agg')
+                import matplotlib.pyplot as _plt
+            except Exception:
+                gcmd.respond_info("Skipping spectral plot: numpy/matplotlib not available")
+                return
+
+            # Prefer analysing raw counts (always present). Compute sample rate.
+            times = select_column(samples, 0)
+            n = len(counts)
+            if n < 2:
+                gcmd.respond_info("Not enough samples for spectral analysis.")
+                return
+            time_span = float(times[-1] - times[0])
+            if time_span <= 0.0:
+                # fallback to configured sensor rate
+                sps = float(self.load_cell.sensor.get_samples_per_second())
             else:
-                gcmd.respond_info("Median counts: %i, Max change from median: %i counts (N/A%% of median)"
-                                  % (int(median_counts), max_dev_counts))
-        except Exception:
-            gcmd.respond_info("Could not compute median/deviation for samples.")
-        with open('/tmp/loadcellraw.csv', 'w+', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerows(samples)
+                sps = float(n) / time_span
 
-        # --- Spectral analysis & plotting ---
-        try:
-            import numpy as _np
-            import matplotlib
-            # Use a non-interactive backend so this works on headless Linux systems
-            matplotlib.use('Agg')
-            import matplotlib.pyplot as _plt
-        except Exception:
-            gcmd.respond_info("Skipping spectral plot: numpy/matplotlib not available")
-            return
+            # Prepare signal (remove DC)
+            sig = _np.array(counts, dtype=float)
+            sig = sig - _np.mean(sig)
+            # Compute FFT (one-sided)
+            try:
+                freqs = _np.fft.rfftfreq(n, d=1.0 / sps)
+                fft_vals = _np.fft.rfft(sig)
+                mag = _np.abs(fft_vals) / n
+            except Exception as e:
+                gcmd.respond_info("FFT failed: %s" % (str(e),))
+                return
 
-        # Prefer analysing raw counts (always present). Compute sample rate.
-        times = select_column(samples, 0)
-        n = len(counts)
-        if n < 2:
-            gcmd.respond_info("Not enough samples for spectral analysis.")
-            return
-        time_span = float(times[-1] - times[0])
-        if time_span <= 0.0:
-            # fallback to configured sensor rate
-            sps = float(self.load_cell.sensor.get_samples_per_second())
-        else:
-            sps = float(n) / time_span
+            # Plot time-domain and frequency-domain
+            try:
+                fig, (ax_t, ax_f) = _plt.subplots(2, 1, figsize=(8, 6), tight_layout=True)
+                ax_t.plot(times, counts, color='C0')
+                ax_t.set_title('Load Cell - Time Domain (counts)')
+                ax_t.set_xlabel('Time (s)')
+                ax_t.set_ylabel('Counts')
 
-        # Prepare signal (remove DC)
-        sig = _np.array(counts, dtype=float)
-        sig = sig - _np.mean(sig)
-        # Compute FFT (one-sided)
-        try:
-            freqs = _np.fft.rfftfreq(n, d=1.0 / sps)
-            fft_vals = _np.fft.rfft(sig)
-            mag = _np.abs(fft_vals) / n
-        except Exception as e:
-            gcmd.respond_info("FFT failed: %s" % (str(e),))
-            return
+                ax_f.loglog(freqs, mag, color='C1')
+                ax_f.set_xlim(max(freqs[1], 0.1), min(sps / 2.0, max(freqs)))
+                ax_f.set_title('Load Cell - Frequency Domain')
+                ax_f.set_xlabel('Frequency (Hz)')
+                ax_f.set_ylabel('Amplitude')
 
-        # Plot time-domain and frequency-domain
-        try:
-            fig, (ax_t, ax_f) = _plt.subplots(2, 1, figsize=(8, 6), tight_layout=True)
-            ax_t.plot(times, counts, color='C0')
-            ax_t.set_title('Load Cell - Time Domain (counts)')
-            ax_t.set_xlabel('Time (s)')
-            ax_t.set_ylabel('Counts')
-
-            ax_f.loglog(freqs, mag, color='C1')
-            ax_f.set_xlim(max(freqs[1], 0.1), min(sps / 2.0, max(freqs)))
-            ax_f.set_title('Load Cell - Frequency Domain')
-            ax_f.set_xlabel('Frequency (Hz)')
-            ax_f.set_ylabel('Amplitude')
-
-            out_file = '/tmp/loadcell_spectrum.png'
-            fig.savefig(out_file)
-            _plt.close(fig)
-            gcmd.respond_info("Spectral plot saved to %s" % out_file)
-        except Exception as e:
-            gcmd.respond_info("Failed to generate/save plot: %s" % (str(e),))
+                out_file = '/tmp/loadcell_spectrum.png'
+                fig.savefig(out_file)
+                _plt.close(fig)
+                gcmd.respond_info("Spectral plot saved to %s" % out_file)
+            except Exception as e:
+                gcmd.respond_info("Failed to generate/save plot: %s" % (str(e),))
             return
         
 

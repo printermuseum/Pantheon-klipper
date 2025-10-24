@@ -642,15 +642,29 @@ class BedMeshCalibrate:
         }
     cmd_BED_MESH_CALIBRATE_help = "Perform Mesh Bed Leveling"
     def cmd_BED_MESH_CALIBRATE(self, gcmd):
-        self._profile_name = gcmd.get('PROFILE', "default")
-        if not self._profile_name.strip():
-            raise gcmd.error("Value for parameter 'PROFILE' must be specified")
-        self.bedmesh.set_mesh(None)
+        # Pause TMC monitoring during bed mesh calibration
+        tmc_pause = None
         try:
-            self.update_config(gcmd)
-        except BedMeshError as e:
-            raise gcmd.error(str(e))
-        self.probe_mgr.start_probe(gcmd)
+            from . import tmc_pause
+            tmc_pause = tmc_pause.get_tmc_monitoring_pause(self.printer)
+            tmc_pause.pause_monitoring("bed mesh calibration")
+        except:
+            pass  # Ignore if TMC pause not available
+            
+        try:
+            self._profile_name = gcmd.get('PROFILE', "default")
+            if not self._profile_name.strip():
+                raise gcmd.error("Value for parameter 'PROFILE' must be specified")
+            self.bedmesh.set_mesh(None)
+            try:
+                self.update_config(gcmd)
+            except BedMeshError as e:
+                raise gcmd.error(str(e))
+            self.probe_mgr.start_probe(gcmd)
+        finally:
+            # Always resume TMC monitoring when done
+            if tmc_pause is not None:
+                tmc_pause.resume_monitoring()
     def probe_finalize(self, offsets, positions):
         z_offset = offsets[2]
         positions = [[round(p[0], 2), round(p[1], 2), p[2]]
