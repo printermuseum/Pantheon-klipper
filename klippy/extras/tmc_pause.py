@@ -16,7 +16,11 @@ class TMCMonitoringPause:
         self.paused_timers = []  # Store (tmc_obj, timer_attr, timer_value) tuples
         self.pause_reason = None
         
-        # Register gcode commands for testing
+        # Register for ready event to ensure gcode system is fully initialized
+        printer.register_event_handler("klippy:ready", self._handle_ready)
+        
+    def _handle_ready(self):
+        # Register gcode commands after Klipper is fully ready
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('TMC_PAUSE_MONITORING', self.cmd_TMC_PAUSE_MONITORING,
                               desc="Pause TMC monitoring for testing")
@@ -24,6 +28,7 @@ class TMCMonitoringPause:
                               desc="Resume TMC monitoring for testing")
         gcode.register_command('TMC_MONITORING_STATUS', self.cmd_TMC_MONITORING_STATUS,
                               desc="Report TMC monitoring status")
+        logging.info("TMC monitoring pause commands registered successfully")
         
     def cmd_TMC_PAUSE_MONITORING(self, gcmd):
         reason = gcmd.get('REASON', 'manual test')
@@ -129,14 +134,15 @@ class TMCMonitoringPause:
         self.pause_reason = None
 
 # Global singleton access
-_tmc_monitoring_pause = None
-
 def get_tmc_monitoring_pause(printer):
-    """Get or create the global TMC monitoring pause instance"""
-    global _tmc_monitoring_pause
-    if _tmc_monitoring_pause is None:
-        _tmc_monitoring_pause = TMCMonitoringPause(printer)
-    return _tmc_monitoring_pause
+    """Get or create the TMC monitoring pause instance"""
+    try:
+        return printer.lookup_object('tmc_monitoring_pause')
+    except printer.config_error:
+        # Create and register the TMC monitoring pause instance
+        tmc_pause = TMCMonitoringPause(printer)
+        printer.add_object('tmc_monitoring_pause', tmc_pause)
+        return tmc_pause
 
 def load_config(config):
     """Load the TMC pause module to make commands available"""
