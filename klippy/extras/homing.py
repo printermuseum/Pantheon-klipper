@@ -3,21 +3,12 @@
 # Copyright (C) 2016-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, math
+import math, logging, collections
+from . import probe
 
 HOMING_START_DELAY = 0.001
 ENDSTOP_SAMPLE_TIME = .000015
 ENDSTOP_SAMPLE_COUNT = 4
-
-# Helper to disable TMC UART during probing
-def _set_tmc_probing_state(state):
-    try:
-        from . import tmc_uart
-        probing_state = tmc_uart.get_tmc_probing_state()
-        probing_state.set_probing(state)
-    except:
-        # tmc_uart not available or other error, ignore
-        pass
 
 # Return a completion that completes when all completions in a list complete
 def multi_complete(printer, completions):
@@ -269,12 +260,8 @@ class PrinterHoming:
                 raise self.printer.command_error(
                     "Homing failed due to printer shutdown")
             raise
-    def probing_move(self, mcu_probe, pos, speed, trigger_retries=0, disable_tmc_uart=True):
+    def probing_move(self, mcu_probe, pos, speed, trigger_retries=0):
         endstops = [(mcu_probe, "probe")]
-        
-        # Disable TMC UART communication during probing if requested
-        if disable_tmc_uart:
-            _set_tmc_probing_state(True)
         
         try:
             for retry_count in range(trigger_retries + 1):
@@ -310,9 +297,7 @@ class PrinterHoming:
             # This should never be reached, but just in case
             return epos
         finally:
-            # Re-enable TMC UART communication after probing if it was disabled
-            if disable_tmc_uart:
-                _set_tmc_probing_state(False)
+            pass
     def cmd_G28(self, gcmd):
         # Move to origin
         axes = []

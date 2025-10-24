@@ -422,11 +422,9 @@ class HomingViaProbeHelper:
         params = self.param_helper.get_probe_params(gcmd)
         speed = params['probe_speed']
         trigger_retries = params['trigger_retries']
-        disable_tmc_uart = params['disable_tmc_uart']
         phoming = self.printer.lookup_object('homing')
         self.results.append(phoming.probing_move(self.mcu_probe, pos, speed, 
-                                               trigger_retries=trigger_retries,
-                                               disable_tmc_uart=disable_tmc_uart))
+                                               trigger_retries=trigger_retries))
     def pull_probed_results(self):
         res = self.results
         self.results = []
@@ -467,8 +465,6 @@ class ProbeParameterHelper:
                                              minval=0)
         # Retry attempts for "probe triggered prior to movement" errors
         self.trigger_retries = config.getint('trigger_retries', 0, minval=0)
-        # TMC UART disable during probing (default enabled for better reliability)
-        self.disable_tmc_uart = config.getboolean('disable_tmc_uart_during_probing', True)
     def get_probe_params(self, gcmd=None):
         if gcmd is None:
             gcmd = self.dummy_gcode_cmd
@@ -484,8 +480,6 @@ class ProbeParameterHelper:
         samples_result = gcmd.get("SAMPLES_RESULT", self.samples_result)
         trigger_retries = gcmd.get_int("TRIGGER_RETRIES",
                                        self.trigger_retries, minval=0)
-        disable_tmc_uart = gcmd.get_int("DISABLE_TMC_UART", 
-                                       1 if self.disable_tmc_uart else 0, minval=0, maxval=1)
         return {'probe_speed': probe_speed,
                 'lift_speed': lift_speed,
                 'samples': samples,
@@ -493,8 +487,7 @@ class ProbeParameterHelper:
                 'samples_tolerance': samples_tolerance,
                 'samples_tolerance_retries': samples_retries,
                 'samples_result': samples_result,
-                'trigger_retries': trigger_retries,
-                'disable_tmc_uart': bool(disable_tmc_uart)}
+                'trigger_retries': trigger_retries}
 
 # Helper to track multiple probe attempts in a single command
 class ProbeSessionHelper:

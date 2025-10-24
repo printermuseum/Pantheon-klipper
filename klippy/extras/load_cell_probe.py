@@ -462,28 +462,36 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
-        # Disable heaters for the entire probing operation
-        self._load_cell.heater_disable_helper.disable_heaters()
+        
+        # Acquire coordination mutex to prevent TMC UART conflicts
+        from . import load_cell
+        coordination = load_cell.get_load_cell_tmc_coordination(self._printer)
+        coordination.acquire_for_probing()
+        
         try:
-            # Don't let _pause_and_tare manage heaters since we're doing it here
-            self._pause_and_tare(gcmd, manage_heaters=False)
-            # get params for the homing move
-            toolhead = self._printer.lookup_object('toolhead')
-            pos = toolhead.get_position()
-            pos[2] = self._z_min_position
-            params = self._param_helper.get_probe_params(gcmd)
-            speed = params['probe_speed']
-            trigger_retries = params['trigger_retries']
-            disable_tmc_uart = params['disable_tmc_uart']
-            phoming = self._printer.lookup_object('homing')
-            # start collector after tare samples are consumed
-            collector = self._start_collector()
-            # do homing move
-            return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries, 
-                                      disable_tmc_uart=disable_tmc_uart), collector
+            # Disable heaters for the entire probing operation
+            self._load_cell.heater_disable_helper.disable_heaters()
+            try:
+                # Don't let _pause_and_tare manage heaters since we're doing it here
+                self._pause_and_tare(gcmd, manage_heaters=False)
+                # get params for the homing move
+                toolhead = self._printer.lookup_object('toolhead')
+                pos = toolhead.get_position()
+                pos[2] = self._z_min_position
+                params = self._param_helper.get_probe_params(gcmd)
+                speed = params['probe_speed']
+                trigger_retries = params['trigger_retries']
+                phoming = self._printer.lookup_object('homing')
+                # start collector after tare samples are consumed
+                collector = self._start_collector()
+                # do homing move (no need to pass disable_tmc_uart since we use coordination mutex)
+                return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries), collector
+            finally:
+                # Restore heaters after the probing completes
+                self._load_cell.heater_disable_helper.restore_heaters()
         finally:
-            # Restore heaters after the probing completes
-            self._load_cell.heater_disable_helper.restore_heaters()
+            # Always release the coordination mutex
+            coordination.release_from_probing()
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):

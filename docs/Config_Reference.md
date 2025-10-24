@@ -2134,12 +2134,6 @@ z_offset:
 #   achieved after the given number of retries then an error is
 #   reported. The default is zero which causes an error to be reported
 #   immediately.
-#disable_tmc_uart_during_probing: True
-#   Whether to disable TMC UART communication during probing moves.
-#   This can help prevent communication timeouts that may occur during
-#   time-sensitive probing operations. The default is True (disabled
-#   during probing).
-#   immediately if the probe is triggered prior to movement.
 #activate_gcode:
 #   A list of G-Code commands to execute prior to each probe attempt.
 #   See docs/Command_Templates.md for G-Code format. This may be
@@ -5083,6 +5077,14 @@ sensor_type:
 #   measurements (taring and reading). This can help reduce electrical noise
 #   and thermal drift. For example: 'extruder, heater_bed'.
 #   The default is an empty list (no heaters disabled).
+#tmc_uart_timeout: 2.0
+#   The timeout in seconds for TMC UART operations when load cell probing
+#   is in progress. If TMC UART operations cannot acquire coordination
+#   mutex within this time, they are skipped. The default is 2.0 seconds.
+#probe_coordination_timeout: 5.0
+#   The timeout in seconds for load cell probing operations when TMC UART
+#   operations are in progress. If probing cannot acquire coordination
+#   mutex within this time, an error is reported. The default is 5.0 seconds.
 ```
 
 #### HX711

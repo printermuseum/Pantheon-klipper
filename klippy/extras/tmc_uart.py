@@ -3,33 +3,8 @@
 # Copyright (C) 2018-2021  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
-
-
-######################################################################
-# Global probing state tracking
-######################################################################
-
-class TMCUartProbingState:
-    def __init__(self):
-        self.is_probing = False
-        self.printer = None
-    
-    def set_probing(self, state):
-        self.is_probing = state
-        if self.printer and state:
-            logging.info("TMC UART: Disabling communication during probing")
-        elif self.printer and not state:
-            logging.info("TMC UART: Re-enabling communication after probing")
-    
-    def get_probing(self):
-        return self.is_probing
-
-# Global instance
-_probing_state = TMCUartProbingState()
-
-def get_tmc_probing_state():
-    return _probing_state
+import logging, collections
+from . import bus
 
 
 ######################################################################
@@ -251,22 +226,9 @@ class MCU_TMC_uart:
             config, max_addr)
         self.mutex = self.mcu_uart.mutex
         self.tmc_frequency = tmc_frequency
-        # Set up global probing state tracking
-        global _probing_state
-        if _probing_state.printer is None:
-            _probing_state.printer = self.printer
     def get_fields(self):
         return self.fields
     def _do_get_register(self, reg_name):
-        # Skip TMC UART communication during probing to prevent timeouts
-        global _probing_state
-        if _probing_state.get_probing():
-            logging.debug("TMC UART: Skipping register read '%s' during probing" % reg_name)
-            return {
-                'data': 0,
-                '#receive_time': 0.
-            }
-        
         reg = self.name_to_reg[reg_name]
         if self.printer.get_start_args().get('debugoutput') is not None:
             return {
@@ -280,32 +242,73 @@ class MCU_TMC_uart:
         raise self.printer.command_error(
             "Unable to read tmc uart '%s' register %s" % (self.name, reg_name))
     def get_register_raw(self, reg_name):
-        with self.mutex:
-            return self._do_get_register(reg_name)
+        # Coordinate with load cell probing operations
+        coordination = None
+        can_proceed = True
+        try:
+            from . import load_cell
+            coordination = load_cell.get_load_cell_tmc_coordination(self.printer)
+            can_proceed = coordination.acquire_for_tmc_uart()
+        except:
+            # load_cell module not available or coordination not needed
+            coordination = None
+            can_proceed = True
+        
+        try:
+            if not can_proceed:
+                # Return cached/default data if blocked by probing
+                import logging
+                logging.debug("TMC UART read '%s' skipped during probing" % reg_name)
+                return {
+                    'data': 0,
+                    '#receive_time': 0.
+                }
+            
+            with self.mutex:
+                return self._do_get_register(reg_name)
+        finally:
+            if coordination is not None and can_proceed:
+                coordination.release_from_tmc_uart()
     def get_register(self, reg_name):
         return self.get_register_raw(reg_name)['data']
     def set_register(self, reg_name, val, print_time=None):
-        # Skip TMC UART communication during probing to prevent timeouts
-        global _probing_state
-        if _probing_state.get_probing():
-            logging.debug("TMC UART: Skipping register write '%s' during probing" % reg_name)
-            return
+        # Coordinate with load cell probing operations
+        coordination = None
+        can_proceed = True
+        try:
+            from . import load_cell
+            coordination = load_cell.get_load_cell_tmc_coordination(self.printer)
+            can_proceed = coordination.acquire_for_tmc_uart()
+        except:
+            # load_cell module not available or coordination not needed
+            coordination = None
+            can_proceed = True
         
-        reg = self.name_to_reg[reg_name]
-        if self.printer.get_start_args().get('debugoutput') is not None:
-            return
-        with self.mutex:
-            for retry in range(5):
-                ifcnt = self.ifcnt
-                if ifcnt is None:
-                    self.ifcnt = ifcnt = self._do_get_register("IFCNT")['data']
-                self.mcu_uart.reg_write(self.instance_id, self.addr, reg, val,
-                                        print_time)
-                self.ifcnt = self._do_get_register("IFCNT")['data']
-                if self.ifcnt == (ifcnt + 1) & 0xff:
-                    return
-        raise self.printer.command_error(
-            "Unable to write tmc uart '%s' register %s" % (self.name, reg_name))
+        try:
+            if not can_proceed:
+                # Skip write operation if blocked by probing
+                import logging
+                logging.debug("TMC UART write '%s' skipped during probing" % reg_name)
+                return
+            
+            reg = self.name_to_reg[reg_name]
+            if self.printer.get_start_args().get('debugoutput') is not None:
+                return
+            with self.mutex:
+                for retry in range(5):
+                    ifcnt = self.ifcnt
+                    if ifcnt is None:
+                        self.ifcnt = ifcnt = self._do_get_register("IFCNT")['data']
+                    self.mcu_uart.reg_write(self.instance_id, self.addr, reg, val,
+                                            print_time)
+                    self.ifcnt = self._do_get_register("IFCNT")['data']
+                    if self.ifcnt == (ifcnt + 1) & 0xff:
+                        return
+            raise self.printer.command_error(
+                "Unable to write tmc uart '%s' register %s" % (self.name, reg_name))
+        finally:
+            if coordination is not None and can_proceed:
+                coordination.release_from_tmc_uart()
     def get_tmc_frequency(self):
         return self.tmc_frequency
     def get_mcu(self):

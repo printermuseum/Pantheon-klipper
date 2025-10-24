@@ -23,6 +23,77 @@ def select_column(data, column_idx):
 def avg(data):
     return sum(data) / len(data)
 
+######################################################################
+# Global coordination between TMC UART and load cell probing
+######################################################################
+
+class LoadCellTmcCoordination:
+    def __init__(self, printer, config=None):
+        self.printer = printer
+        self.mutex = printer.get_reactor().mutex()
+        self.is_probing = False
+        # Default timeouts - can be overridden by config
+        self.tmc_timeout = 2.0  # TMC operations timeout after 2 seconds
+        self.probe_timeout = 5.0  # Probing timeout after 5 seconds
+        
+        # Apply config overrides if provided
+        if config is not None:
+            self.tmc_timeout = config.getfloat('tmc_uart_timeout', 2.0, minval=0.5, maxval=10.0)
+            self.probe_timeout = config.getfloat('probe_coordination_timeout', 5.0, minval=1.0, maxval=30.0)
+    
+    def acquire_for_probing(self):
+        """Acquire mutex for probing operations with timeout"""
+        reactor = self.printer.get_reactor()
+        start_time = reactor.monotonic()
+        
+        while not self.mutex.try_acquire():
+            current_time = reactor.monotonic()
+            if current_time - start_time > self.probe_timeout:
+                raise self.printer.command_error(
+                    "Load cell probing blocked by TMC UART operations - timeout after %.1fs" 
+                    % self.probe_timeout)
+            reactor.pause(current_time + 0.01)  # Wait 10ms before retry
+        
+        self.is_probing = True
+    
+    def release_from_probing(self):
+        """Release mutex after probing operations"""
+        self.is_probing = False
+        self.mutex.release()
+    
+    def acquire_for_tmc_uart(self):
+        """Acquire mutex for TMC UART operations with timeout"""
+        reactor = self.printer.get_reactor()
+        start_time = reactor.monotonic()
+        
+        while not self.mutex.try_acquire():
+            current_time = reactor.monotonic()
+            if current_time - start_time > self.tmc_timeout:
+                # Instead of hard error, log warning and skip the operation
+                import logging
+                logging.warning("TMC UART operation skipped - load cell probing in progress")
+                return False  # Indicate operation was skipped
+            reactor.pause(current_time + 0.01)  # Wait 10ms before retry
+        
+        return True  # Indicate operation can proceed
+    
+    def release_from_tmc_uart(self):
+        """Release mutex after TMC UART operations"""
+        self.mutex.release()
+    
+    def get_probing_status(self):
+        """Check if probing is currently active"""
+        return self.is_probing
+
+# Global coordination instance
+_tmc_coordination = None
+
+def get_load_cell_tmc_coordination(printer, config=None):
+    global _tmc_coordination
+    if _tmc_coordination is None:
+        _tmc_coordination = LoadCellTmcCoordination(printer, config)
+    return _tmc_coordination
+
 # Helper for event driven webhooks and subscription based API clients
 class ApiClientHelper(object):
     def __init__(self, printer):
@@ -493,6 +564,9 @@ class LoadCell:
                                    minval=MIN_COUNTS_PER_GRAM, default=None)
         self.invert = config.getchoice('sensor_orientation',
                         {'normal': 1., 'inverted': -1.}, default="normal")
+        
+        # Initialize TMC coordination with configuration
+        get_load_cell_tmc_coordination(printer, config)
         # Heater control during measurements
         self.heater_disable_helper = HeaterDisableHelper(config)
         LoadCellCommandHelper(config, self)
