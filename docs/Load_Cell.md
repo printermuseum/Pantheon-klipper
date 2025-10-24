@@ -328,36 +328,6 @@ Here is a suggested sequence:
 1. Heat soak the print bed
 1. Perform probing tasks: QGL, bed mesh etc.
 
-### Heater Management During Probing
-
-The load cell probe can automatically disable heaters during probing operations
-to minimize thermal drift that could affect load cell readings. This is
-particularly important for maintaining stable baseline readings during tare
-operations.
-
-The probe will disable specified heaters before each probing operation and
-restore them to their previous target temperatures afterward. Additionally,
-the system can wait for heaters to reach their target temperatures before
-continuing with subsequent operations.
-
-This feature is configured using the `disable_heaters` parameter in your
-`[load_cell]` configuration and heater recovery parameters in your
-`[load_cell_probe]` configuration:
-
-```
-[load_cell]
-disable_heaters: extruder, heater_bed
-
-[load_cell_probe]
-wait_for_heater_recovery: True
-heater_recovery_tolerance: 2.0
-heater_recovery_timeout: 300.0
-```
-
-The heater recovery waiting ensures that your printer returns to stable
-operating temperatures before continuing with printing operations, preventing
-temperature-related issues like poor first layer adhesion.
-
 ### Temperature Compensation for Nozzle Growth
 
 If you are probing at a safe temperature, the nozzle will expand after
