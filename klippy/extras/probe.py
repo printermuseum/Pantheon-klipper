@@ -199,8 +199,8 @@ class ProbeCommandHelper:
                         ax1.grid(True)
                         
                         # FFT plot 
-                        ax2.plot(freqs, mag)
-                        ax2.set_xlim(0, min(sps/2.0, max(freqs)))
+                        ax2.loglog(freqs, mag)
+                        ax2.set_xlim(max(freqs[1], 0.1), min(sps/2.0, max(freqs)))
                         ax2.set_title('Load Cell Frequency Spectrum')
                         ax2.set_xlabel('Frequency (Hz)')
                         ax2.set_ylabel('Magnitude')
