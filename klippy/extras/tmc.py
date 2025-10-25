@@ -185,7 +185,7 @@ class TMCErrorCheck:
         except self.printer.command_error as e:
             self.printer.invoke_shutdown(str(e))
             return self.printer.get_reactor().NEVER
-        return eventtime + 1.
+        return eventtime + 60.  # Check every 60 seconds instead of 1 second
     def stop_checks(self):
         if self.check_timer is None:
             return
@@ -234,6 +234,16 @@ class TMCStallguardDump:
         self.fields = self.mcu_tmc.get_fields()
         self.sg2_supp = False
         self.sg4_reg_name = None
+        
+        # Adaptive polling intervals
+        self.normal_interval = 60.0    # Normal polling interval (60 seconds)
+        self.homing_interval = 0.005   # Fast polling during homing (5ms)
+        self.is_homing = False         # Track if we're currently homing
+        
+        # Register for homing events
+        self.printer.register_event_handler("homing:start", self._handle_homing_start)
+        self.printer.register_event_handler("homing:end", self._handle_homing_end)
+        
         # It is possible to support TMC2660, just disable it for now
         if not self.fields.all_fields.get("DRV_STATUS", None):
             return
@@ -267,11 +277,42 @@ class TMCStallguardDump:
             self.optimized_spi = True
         reactor = self.printer.get_reactor()
         self.query_timer = reactor.register_timer(self._query_tmc,
-                                                  reactor.NOW)
+                                                  reactor.monotonic() + 5.)  # Start after 5 seconds
     def _stop(self):
         self.printer.get_reactor().unregister_timer(self.query_timer)
         self.query_timer = None
         self.samples = []
+        
+    def _handle_homing_start(self, homing_state, rails):
+        """Called when homing starts - switch to fast polling"""
+        # Check if any of the homing rails involve our stepper
+        for rail in rails:
+            for stepper in rail.get_steppers():
+                stepper_name = stepper.get_name()
+                if stepper_name == self.stepper_name:
+                    if not self.is_homing:  # Only log if state is changing
+                        self.is_homing = True
+                        logging.info("TMC stallguard: Fast polling enabled for %s (homing started)", 
+                                   self.stepper_name)
+                        # Force immediate reschedule to fast polling
+                        self._reschedule_timer()
+                    return
+                    
+    def _handle_homing_end(self, homing_state, rails):
+        """Called when homing ends - switch back to slow polling"""
+        if self.is_homing:
+            self.is_homing = False
+            logging.info("TMC stallguard: Normal polling restored for %s (homing ended)", 
+                       self.stepper_name)
+            # No need to reschedule immediately for slower polling
+            
+    def _reschedule_timer(self):
+        """Force the timer to reschedule with the current polling rate"""
+        if self.query_timer is not None:
+            reactor = self.printer.get_reactor()
+            # Cancel current timer and restart immediately with new interval
+            reactor.unregister_timer(self.query_timer)
+            self.query_timer = reactor.register_timer(self._query_tmc, reactor.NOW)
     def _query_tmc(self, eventtime):
         sg_result = -1
         cs_actual = -1
@@ -302,8 +343,9 @@ class TMCStallguardDump:
         self.samples.append((print_time, sg_result, cs_actual))
         if self.optimized_spi:
             return eventtime + 0.001
-        # UART queried as fast as possible
-        return eventtime + 0.005
+        # Use adaptive polling: fast during homing, slow otherwise
+        interval = self.homing_interval if self.is_homing else self.normal_interval
+        return eventtime + interval
     def _dump(self, eventtime):
             if self.error:
                 raise self.error
