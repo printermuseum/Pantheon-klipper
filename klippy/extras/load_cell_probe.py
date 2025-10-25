@@ -465,6 +465,11 @@ class LoadCellProbingMove:
         # Disable heaters for the entire probing operation
         self._load_cell.heater_disable_helper.disable_heaters()
         try:
+            # Increase ADS1220 sample rate for probing (full speed)
+            sensor = self._load_cell.get_sensor()
+            if hasattr(sensor, 'adjust_sample_rate'):
+                sensor.adjust_sample_rate(1)  # Full speed for probing
+            
             # Don't let _pause_and_tare manage heaters since we're doing it here
             self._pause_and_tare(gcmd, manage_heaters=False)
             # get params for the homing move
@@ -480,6 +485,11 @@ class LoadCellProbingMove:
             # do homing move
             return phoming.probing_move(self, pos, speed, trigger_retries=trigger_retries), collector
         finally:
+            # Reduce ADS1220 sample rate after probing (lower speed for printing)
+            sensor = self._load_cell.get_sensor()
+            if hasattr(sensor, 'adjust_sample_rate'):
+                sensor.adjust_sample_rate(100)  # 1/100th speed during printing
+            
             # Restore heaters after the probing completes
             self._load_cell.heater_disable_helper.restore_heaters()
 
@@ -488,6 +498,11 @@ class LoadCellProbingMove:
         # Disable heaters for the entire test duration
         self._load_cell.heater_disable_helper.disable_heaters()
         try:
+            # Increase ADS1220 sample rate for probing test (full speed)
+            sensor = self._load_cell.get_sensor()
+            if hasattr(sensor, 'adjust_sample_rate'):
+                sensor.adjust_sample_rate(1)  # Full speed for probing test
+                
             # Don't let _pause_and_tare manage heaters since we're doing it here
             self._pause_and_tare(gcmd, manage_heaters=False)
             toolhead = self._printer.lookup_object('toolhead')
@@ -495,6 +510,11 @@ class LoadCellProbingMove:
             self._home_start(print_time)
             return self.home_wait(print_time + timeout)
         finally:
+            # Reduce ADS1220 sample rate after probing test (lower speed for printing)
+            sensor = self._load_cell.get_sensor()
+            if hasattr(sensor, 'adjust_sample_rate'):
+                sensor.adjust_sample_rate(100)  # 1/100th speed during printing
+                
             # Restore heaters after the test completes
             self._load_cell.heater_disable_helper.restore_heaters()
 
@@ -621,6 +641,9 @@ class LoadCellPrinterProbe:
             # TMC pause functionality is optional
             logging.warning("Failed to load TMC monitoring pause functionality: %s", e)
             
+        # Register for ready event to set initial reduced sample rate
+        self._printer.register_event_handler("klippy:ready", self._handle_ready)
+            
         # Sensor types supported by load_cell_probe
         sensors = {}
         sensors.update(hx71x.HX71X_SENSOR_TYPES)
@@ -653,6 +676,13 @@ class LoadCellPrinterProbe:
         LoadCellProbeCommands(config, load_cell_probing_move)
         probe.ProbeVirtualEndstopDeprecation(config)
         self._printer.add_object('probe', self)
+
+    def _handle_ready(self):
+        # Set initial reduced sample rate for ADS1220 to minimize UART traffic during printing
+        sensor = self._load_cell.get_sensor()
+        if hasattr(sensor, 'adjust_sample_rate'):
+            sensor.adjust_sample_rate(100)  # Start with 1/100th speed during printing
+            logging.info("ADS1220 sample rate reduced for printing operations")
 
     def get_probe_params(self, gcmd=None):
         return self._param_helper.get_probe_params(gcmd)
