@@ -445,6 +445,11 @@ class LoadCellProbingMove:
         res = self._dispatch.stop()
         # clear the homing state so it stops processing samples
         self._last_trigger_time = self._mcu_load_cell_probe.clear_home()
+        
+        # Restore heaters early - right after probe trigger but before retraction
+        # This minimizes heater downtime while still protecting load cell measurements
+        self._load_cell.heater_disable_helper.restore_heaters()
+        
         if res >= mcu.MCU_trsync.REASON_COMMS_TIMEOUT:
             error = "Load Cell Probe Error: unknown reason code %i" % (res,)
             if res in self.ERROR_MAP:
@@ -490,8 +495,12 @@ class LoadCellProbingMove:
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(100)  # 1/100th speed during printing
             
-            # Restore heaters after the probing completes
-            self._load_cell.heater_disable_helper.restore_heaters()
+            # Safety fallback: restore heaters if not already restored
+            # (home_wait should have already restored them early)
+            try:
+                self._load_cell.heater_disable_helper.restore_heaters()
+            except:
+                pass  # Ignore errors if already restored
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
@@ -515,8 +524,12 @@ class LoadCellProbingMove:
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(100)  # 1/100th speed during printing
                 
-            # Restore heaters after the test completes
-            self._load_cell.heater_disable_helper.restore_heaters()
+            # Safety fallback: restore heaters if not already restored
+            # (home_wait should have already restored them early)
+            try:
+                self._load_cell.heater_disable_helper.restore_heaters()
+            except:
+                pass  # Ignore errors if already restored
 
     def get_status(self, eventtime):
         return {
