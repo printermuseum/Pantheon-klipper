@@ -85,7 +85,8 @@ class TMCMonitoringPause:
                         timer = cmdhelper.echeck_helper.check_timer
                         if timer is not None:
                             try:
-                                reactor.unregister_timer(timer)
+                                # Store the original timer but don't unregister it
+                                # Instead, replace it with None to disable monitoring
                                 self.paused_timers.append((cmdhelper.echeck_helper, 'check_timer', timer))
                                 cmdhelper.echeck_helper.check_timer = None
                                 logging.debug("Paused TMC error check timer for %s", name)
@@ -97,7 +98,8 @@ class TMCMonitoringPause:
                         timer = cmdhelper.record_helper.query_timer
                         if timer is not None:
                             try:
-                                reactor.unregister_timer(timer)
+                                # Store the original timer but don't unregister it
+                                # Instead, replace it with None to disable monitoring
                                 self.paused_timers.append((cmdhelper.record_helper, 'query_timer', timer))
                                 cmdhelper.record_helper.query_timer = None
                                 logging.debug("Paused TMC stallguard timer for %s", name)
@@ -119,7 +121,7 @@ class TMCMonitoringPause:
         # Restore all paused timers
         for tmc_obj, timer_attr, timer_value in self.paused_timers:
             try:
-                # Re-register the timer
+                # Restore the timer to the object
                 setattr(tmc_obj, timer_attr, timer_value)
                 restored_count += 1
                 logging.debug("Restored TMC timer %s for object %s", timer_attr, tmc_obj)
