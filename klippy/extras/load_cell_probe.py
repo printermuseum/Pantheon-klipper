@@ -437,6 +437,8 @@ class LoadCellProbingMove:
 
     def home_start(self, print_time, sample_time, sample_count, rest_time,
             triggered=True):
+        # Disable heaters for each probe attempt (including retries)
+        self._load_cell.heater_disable_helper.disable_heaters()
         return self._home_start(print_time)
 
     def home_wait(self, home_end_time):
@@ -467,8 +469,7 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
-        # Disable heaters for the entire probing operation
-        self._load_cell.heater_disable_helper.disable_heaters()
+        # NOTE: Heaters are disabled in home_start() for each probe attempt (including retries)
         try:
             # Increase ADS1220 sample rate for probing (full speed)
             sensor = self._load_cell.get_sensor()
