@@ -5072,11 +5072,6 @@ sensor_type:
 #   Change the sensor's orientation. Can be either 'normal' or 'inverted'.
 #   The default is 'normal'. Use 'inverted' if the sensor reports a
 #   decreasing force value when placed under load.
-#disable_heaters:
-#   A comma-separated list of heater names to disable during load cell
-#   measurements (taring and reading). This can help reduce electrical noise
-#   and thermal drift. For example: 'extruder, heater_bed'.
-#   The default is an empty list (no heaters disabled).
 ```
 
 #### HX711
@@ -5203,7 +5198,6 @@ sensor_type:
 #counts_per_gram:
 #reference_tare_counts:
 #sensor_orientation:
-#disable_heaters:
 #   These parameters must be configured before the probe will operate.
 #   See the [load_cell] section for further details.
 #trigger_force: 75.0

@@ -410,24 +410,16 @@ class LoadCellProbingMove:
 
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
-    def _pause_and_tare(self, gcmd, manage_heaters=True):
-        # Disable heaters before taring (if requested)
-        if manage_heaters:
-            self._load_cell.heater_disable_helper.disable_heaters()
-        try:
-            collector = self._start_collector()
-            num_samples = self._config_helper.get_tare_samples(gcmd)
-            # use collect_min collected samples are not wasted
-            results = collector.collect_min(num_samples)
-            tare_samples = check_sensor_errors(results, self._printer)
-            tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
-            # update sos_filter with any gcode parameter changes
-            self._continuous_tare_filter_helper.update_from_command(gcmd)
-            self._mcu_load_cell_probe.set_endstop_range(tare_counts, gcmd)
-        finally:
-            # Restore heaters after taring (if requested)
-            if manage_heaters:
-                self._load_cell.heater_disable_helper.restore_heaters()
+    def _pause_and_tare(self, gcmd):
+        collector = self._start_collector()
+        num_samples = self._config_helper.get_tare_samples(gcmd)
+        # use collect_min collected samples are not wasted
+        results = collector.collect_min(num_samples)
+        tare_samples = check_sensor_errors(results, self._printer)
+        tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
+        # update sos_filter with any gcode parameter changes
+        self._continuous_tare_filter_helper.update_from_command(gcmd)
+        self._mcu_load_cell_probe.set_endstop_range(tare_counts, gcmd)
 
     def _home_start(self, print_time):
         # start trsync
@@ -437,8 +429,6 @@ class LoadCellProbingMove:
 
     def home_start(self, print_time, sample_time, sample_count, rest_time,
             triggered=True):
-        # Disable heaters for each probe attempt (including retries)
-        self._load_cell.heater_disable_helper.disable_heaters()
         return self._home_start(print_time)
 
     def home_wait(self, home_end_time):
@@ -447,10 +437,6 @@ class LoadCellProbingMove:
         res = self._dispatch.stop()
         # clear the homing state so it stops processing samples
         self._last_trigger_time = self._mcu_load_cell_probe.clear_home()
-        
-        # Restore heaters early - right after probe trigger but before retraction
-        # This minimizes heater downtime while still protecting load cell measurements
-        self._load_cell.heater_disable_helper.restore_heaters()
         
         if res >= mcu.MCU_trsync.REASON_COMMS_TIMEOUT:
             error = "Load Cell Probe Error: unknown reason code %i" % (res,)
@@ -469,15 +455,13 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
-        # NOTE: Heaters are disabled in home_start() for each probe attempt (including retries)
         try:
             # Increase ADS1220 sample rate for probing (full speed)
             sensor = self._load_cell.get_sensor()
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(1)  # Full speed for probing
             
-            # Don't let _pause_and_tare manage heaters since we're doing it here
-            self._pause_and_tare(gcmd, manage_heaters=False)
+            self._pause_and_tare(gcmd)
             # get params for the homing move
             toolhead = self._printer.lookup_object('toolhead')
             pos = toolhead.get_position()
@@ -495,26 +479,16 @@ class LoadCellProbingMove:
             sensor = self._load_cell.get_sensor()
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(100)  # 1/100th speed during printing
-            
-            # Safety fallback: restore heaters if not already restored
-            # (home_wait should have already restored them early)
-            try:
-                self._load_cell.heater_disable_helper.restore_heaters()
-            except:
-                pass  # Ignore errors if already restored
 
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
-        # Disable heaters for the entire test duration
-        self._load_cell.heater_disable_helper.disable_heaters()
         try:
             # Increase ADS1220 sample rate for probing test (full speed)
             sensor = self._load_cell.get_sensor()
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(1)  # Full speed for probing test
                 
-            # Don't let _pause_and_tare manage heaters since we're doing it here
-            self._pause_and_tare(gcmd, manage_heaters=False)
+            self._pause_and_tare(gcmd)
             toolhead = self._printer.lookup_object('toolhead')
             print_time = toolhead.get_last_move_time()
             self._home_start(print_time)
@@ -524,13 +498,6 @@ class LoadCellProbingMove:
             sensor = self._load_cell.get_sensor()
             if hasattr(sensor, 'adjust_sample_rate'):
                 sensor.adjust_sample_rate(100)  # 1/100th speed during printing
-                
-            # Safety fallback: restore heaters if not already restored
-            # (home_wait should have already restored them early)
-            try:
-                self._load_cell.heater_disable_helper.restore_heaters()
-            except:
-                pass  # Ignore errors if already restored
 
     def get_status(self, eventtime):
         return {
