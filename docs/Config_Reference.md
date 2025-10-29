@@ -2126,6 +2126,15 @@ z_offset:
 #   not obtained in the given number of retries then an error is
 #   reported. The default is zero which causes an error to be reported
 #   on the first sample that exceeds samples_tolerance.
+#samples_tolerance_wipe_macro:
+#   The name of a gcode macro to run when samples exceed tolerance after
+#   exhausting normal retries. This is useful for running nozzle cleaning
+#   or other preparation routines that might improve probe consistency.
+#   The default is no macro (disabled).
+#samples_tolerance_macro_retries: 0
+#   The number of times to run the wipe macro and retry sampling when
+#   tolerance is exceeded. After running the macro, normal retries are
+#   reset. The default is 0 (disabled).
 #trigger_retries: 0
 #   The number of times to retry if the probe is triggered prior to
 #   movement (indicating it was already in contact with the bed before

@@ -463,6 +463,10 @@ class ProbeParameterHelper:
                                                  minval=0.)
         self.samples_retries = config.getint('samples_tolerance_retries', 0,
                                              minval=0)
+        # Macro to run when samples tolerance is exceeded (before retry)
+        self.tolerance_wipe_macro = config.get('samples_tolerance_wipe_macro', None)
+        self.tolerance_macro_retries = config.getint('samples_tolerance_macro_retries', 0,
+                                                     minval=0)
         # Retry attempts for "probe triggered prior to movement" errors
         self.trigger_retries = config.getint('trigger_retries', 0, minval=0)
     def get_probe_params(self, gcmd=None):
@@ -478,6 +482,10 @@ class ProbeParameterHelper:
         samples_retries = gcmd.get_int("SAMPLES_TOLERANCE_RETRIES",
                                        self.samples_retries, minval=0)
         samples_result = gcmd.get("SAMPLES_RESULT", self.samples_result)
+        tolerance_wipe_macro = gcmd.get("SAMPLES_TOLERANCE_WIPE_MACRO", 
+                                        self.tolerance_wipe_macro)
+        tolerance_macro_retries = gcmd.get_int("SAMPLES_TOLERANCE_MACRO_RETRIES",
+                                               self.tolerance_macro_retries, minval=0)
         trigger_retries = gcmd.get_int("TRIGGER_RETRIES",
                                        self.trigger_retries, minval=0)
         return {'probe_speed': probe_speed,
@@ -487,6 +495,8 @@ class ProbeParameterHelper:
                 'samples_tolerance': samples_tolerance,
                 'samples_tolerance_retries': samples_retries,
                 'samples_result': samples_result,
+                'tolerance_wipe_macro': tolerance_wipe_macro,
+                'tolerance_macro_retries': tolerance_macro_retries,
                 'trigger_retries': trigger_retries}
 
 # Helper to track multiple probe attempts in a single command
@@ -550,6 +560,7 @@ class ProbeSessionHelper:
         toolhead = self.printer.lookup_object('toolhead')
         probexy = toolhead.get_position()[:2]
         retries = 0
+        macro_retries = 0
         positions = []
         sample_count = params['samples']
         while len(positions) < sample_count:
@@ -560,7 +571,22 @@ class ProbeSessionHelper:
             z_positions = [p[2] for p in positions]
             if max(z_positions)-min(z_positions) > params['samples_tolerance']:
                 if retries >= params['samples_tolerance_retries']:
-                    raise gcmd.error("Probe samples exceed samples_tolerance")
+                    # Check if we should try running the wipe macro
+                    if (params['tolerance_wipe_macro'] is not None and 
+                        macro_retries < params['tolerance_macro_retries']):
+                        gcmd.respond_info("Probe samples exceed tolerance. Running wipe macro and retrying...")
+                        macro_retries += 1
+                        retries = 0  # Reset normal retries after macro
+                        positions = []
+                        # Run the wipe macro
+                        gcode = self.printer.lookup_object('gcode')
+                        try:
+                            gcode.run_script_from_command(params['tolerance_wipe_macro'])
+                        except Exception as e:
+                            gcmd.respond_info("Warning: Wipe macro failed: %s" % str(e))
+                        continue
+                    else:
+                        raise gcmd.error("Probe samples exceed samples_tolerance")
                 gcmd.respond_info("Probe samples exceed tolerance. Retrying...")
                 retries += 1
                 positions = []
