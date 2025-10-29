@@ -2130,11 +2130,12 @@ z_offset:
 #   The name of a gcode macro to run when samples exceed tolerance after
 #   exhausting normal retries. This is useful for running nozzle cleaning
 #   or other preparation routines that might improve probe consistency.
+#   For multi-step operations like Z_TILT_ADJUST and BED_MESH_CALIBRATE,
+#   the entire operation will be restarted after running the macro.
 #   The default is no macro (disabled).
 #samples_tolerance_macro_retries: 0
-#   The number of times to run the wipe macro and retry sampling when
-#   tolerance is exceeded. After running the macro, normal retries are
-#   reset. The default is 0 (disabled).
+#   The number of times to run the wipe macro and retry when tolerance
+#   is exceeded. The default is 0 (disabled).
 #trigger_retries: 0
 #   The number of times to retry if the probe is triggered prior to
 #   movement (indicating it was already in contact with the bed before

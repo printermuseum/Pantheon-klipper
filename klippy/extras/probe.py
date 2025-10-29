@@ -7,6 +7,15 @@ import logging
 import pins
 from . import manual_probe
 
+
+# Exception for probe tolerance exceeded with macro retry available
+class ProbeToleranceExceededError(Exception):
+    def __init__(self, wipe_macro):
+        self.wipe_macro = wipe_macro
+        super(ProbeToleranceExceededError, self).__init__(
+            "Probe tolerance exceeded - macro retry available")
+
+
 HINT_TIMEOUT = """
 If the probe did not move far enough to trigger, then
 consider reducing the Z axis minimum position so the probe
@@ -560,7 +569,6 @@ class ProbeSessionHelper:
         toolhead = self.printer.lookup_object('toolhead')
         probexy = toolhead.get_position()[:2]
         retries = 0
-        macro_retries = 0
         positions = []
         sample_count = params['samples']
         while len(positions) < sample_count:
@@ -572,19 +580,9 @@ class ProbeSessionHelper:
             if max(z_positions)-min(z_positions) > params['samples_tolerance']:
                 if retries >= params['samples_tolerance_retries']:
                     # Check if we should try running the wipe macro
-                    if (params['tolerance_wipe_macro'] is not None and 
-                        macro_retries < params['tolerance_macro_retries']):
-                        gcmd.respond_info("Probe samples exceed tolerance. Running wipe macro and retrying...")
-                        macro_retries += 1
-                        retries = 0  # Reset normal retries after macro
-                        positions = []
-                        # Run the wipe macro
-                        gcode = self.printer.lookup_object('gcode')
-                        try:
-                            gcode.run_script_from_command(params['tolerance_wipe_macro'])
-                        except Exception as e:
-                            gcmd.respond_info("Warning: Wipe macro failed: %s" % str(e))
-                        continue
+                    if params['tolerance_wipe_macro'] is not None:
+                        # Raise special exception to trigger macro retry at higher level
+                        raise ProbeToleranceExceededError(params['tolerance_wipe_macro'])
                     else:
                         raise gcmd.error("Probe samples exceed samples_tolerance")
                 gcmd.respond_info("Probe samples exceed tolerance. Retrying...")
@@ -693,19 +691,48 @@ class ProbePointsHelper:
             raise gcmd.error("horizontal_move_z can't be less than"
                              " probe's z_offset")
         probe_session = probe.start_probe_session(gcmd)
-        probe_num = 0
-        while 1:
-            self._raise_tool(not probe_num)
-            if probe_num >= len(self.probe_points):
-                results = probe_session.pull_probed_results()
-                done = self._invoke_callback(results)
-                if done:
-                    break
-                # Caller wants a "retry" - restart probing
+        macro_retries = 0
+        max_macro_retries = probe.get_probe_params(gcmd)['tolerance_macro_retries']
+        
+        while True:  # Outer loop for macro retries
+            try:
                 probe_num = 0
-            self._move_next(probe_num)
-            probe_session.run_probe(gcmd)
-            probe_num += 1
+                while 1:
+                    self._raise_tool(not probe_num)
+                    if probe_num >= len(self.probe_points):
+                        results = probe_session.pull_probed_results()
+                        done = self._invoke_callback(results)
+                        if done:
+                            break
+                        # Caller wants a "retry" - restart probing
+                        probe_num = 0
+                    self._move_next(probe_num)
+                    probe_session.run_probe(gcmd)
+                    probe_num += 1
+                break  # Success - exit macro retry loop
+                
+            except ProbeToleranceExceededError as e:
+                if macro_retries >= max_macro_retries:
+                    probe_session.end_probe_session()
+                    raise gcmd.error("Probe samples exceed tolerance after %d macro retries" % max_macro_retries)
+                
+                gcmd.respond_info("Probe tolerance exceeded. Running wipe macro and restarting entire probing sequence...")
+                macro_retries += 1
+                
+                # End current probe session before running macro
+                probe_session.end_probe_session()
+                
+                # Run the wipe macro
+                gcode = self.printer.lookup_object('gcode')
+                try:
+                    gcode.run_script_from_command(e.wipe_macro)
+                    gcmd.respond_info("Wipe macro completed successfully")
+                except Exception as macro_error:
+                    gcmd.respond_info("Warning: Wipe macro failed: %s" % str(macro_error))
+                
+                # Start a new probe session for retry
+                probe_session = probe.start_probe_session(gcmd)
+        
         probe_session.end_probe_session()
     def _manual_probe_start(self):
         self._raise_tool(not self.manual_results)
