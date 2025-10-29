@@ -108,18 +108,11 @@ class LoadCellCommandHelper:
     cmd_LOAD_CELL_DIAGNOSTIC_help = "Check the health of the load cell"
     def cmd_LOAD_CELL_DIAGNOSTIC(self, gcmd):
         gcmd.respond_info("Collecting load cell data for 10 seconds...")
-        # Disable heaters before diagnostic collection
-        self.load_cell.heater_disable_helper.disable_heaters()
-        try:
-            collector = self.load_cell.get_collector()
-            reactor = self.printer.get_reactor()
-            collector.start_collecting()
-            reactor.pause(reactor.monotonic() + 10.)
-            samples, errors = collector.stop_collecting()
-        finally:
-            # Restore heaters after collection
-            self.load_cell.heater_disable_helper.restore_heaters()
-        
+        collector = self.load_cell.get_collector()
+        reactor = self.printer.get_reactor()
+        collector.start_collecting()
+        reactor.pause(reactor.monotonic() + 10.)
+        samples, errors = collector.stop_collecting()
         if errors:
             gcmd.respond_info("Sensor reported errors: %i errors,"
                               " %i overflows" % (errors[0], errors[1]))
@@ -351,46 +344,6 @@ class LoadCellGuidedCalibrationHelper:
 # can collect a minimum n samples or collect until a specific print_time
 # samples returned in [[time],[force],[counts]] arrays for easy processing
 RETRY_DELAY = 0.05  # 20Hz
-
-
-# Helper class to disable heaters and fans during measurements
-class HeaterDisableHelper:
-    def __init__(self, config):
-        self.printer = config.get_printer()
-        # Parse comma-separated lists
-        heaters_str = config.get('disable_heaters', '')
-        self.heaters_to_disable = [h.strip() for h in heaters_str.split(',') if h.strip()]
-        self._saved_heater_targets = {}
-
-    def disable_heaters(self):
-        if not self.heaters_to_disable:
-            return
-        # Disable heaters
-        pheaters = self.printer.lookup_object('heaters')
-        for heater_name in self.heaters_to_disable:
-            try:
-                heater = pheaters.lookup_heater(heater_name)
-                # Save current target
-                self._saved_heater_targets[heater_name] = heater.get_status(0)['target']
-                # Set target to 0
-                heater.set_temp(0.)
-            except Exception as e:
-                logging.warning("Failed to disable heater '%s': %s" % (heater_name, str(e)))
-
-    def restore_heaters(self):
-        if not self.heaters_to_disable:
-            return
-        # Restore heaters
-        pheaters = self.printer.lookup_object('heaters')
-        for heater_name, target in self._saved_heater_targets.items():
-            try:
-                heater = pheaters.lookup_heater(heater_name)
-                heater.set_temp(target)
-            except Exception as e:
-                logging.warning("Failed to restore heater '%s': %s" % (heater_name, str(e)))
-        self._saved_heater_targets = {}
-
-
 class LoadCellSampleCollector:
     def __init__(self, printer, load_cell):
         self._printer = printer
@@ -493,8 +446,6 @@ class LoadCell:
                                    minval=MIN_COUNTS_PER_GRAM, default=None)
         self.invert = config.getchoice('sensor_orientation',
                         {'normal': 1., 'inverted': -1.}, default="normal")
-        # Heater control during measurements
-        self.heater_disable_helper = HeaterDisableHelper(config)
         LoadCellCommandHelper(config, self)
         # Client support:
         self.clients = ApiClientHelper(printer)
@@ -574,24 +525,18 @@ class LoadCell:
     def avg_counts(self, num_samples=None):
         if num_samples is None:
             num_samples = self.sensor.get_samples_per_second()
-        # Disable heaters before sampling
-        self.heater_disable_helper.disable_heaters()
-        try:
-            samples, errors = self.get_collector().collect_min(num_samples)
-            if errors:
+        samples, errors = self.get_collector().collect_min(num_samples)
+        if errors:
+            raise self.printer.command_error(
+                "Sensor reported %i errors while sampling"
+                    % (errors[0] + errors[1]))
+        # check samples for saturated readings
+        range_min, range_max = self.saturation_range()
+        for sample in samples:
+            if sample[2] >= range_max or sample[2] <= range_min:
                 raise self.printer.command_error(
-                    "Sensor reported %i errors while sampling"
-                        % (errors[0] + errors[1]))
-            # check samples for saturated readings
-            range_min, range_max = self.saturation_range()
-            for sample in samples:
-                if sample[2] >= range_max or sample[2] <= range_min:
-                    raise self.printer.command_error(
-                        "Some samples are saturated (+/-100%)")
-            return avg(select_column(samples, 2))
-        finally:
-            # Always restore heaters
-            self.heater_disable_helper.restore_heaters()
+                    "Some samples are saturated (+/-100%)")
+        return avg(select_column(samples, 2))
 
     # Provide ongoing force tracking/averaging for status updates
     def _track_force(self, msg):
