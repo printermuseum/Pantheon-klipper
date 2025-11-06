@@ -478,6 +478,8 @@ class ProbeParameterHelper:
                                                      minval=0)
         # Retry attempts for "probe triggered prior to movement" errors
         self.trigger_retries = config.getint('trigger_retries', 0, minval=0)
+        # Z position recovery on probe failure
+        self.recover_z_on_failure = config.getboolean('recover_z_on_failure', True)
     def get_probe_params(self, gcmd=None):
         if gcmd is None:
             gcmd = self.dummy_gcode_cmd
@@ -497,6 +499,8 @@ class ProbeParameterHelper:
                                                self.tolerance_macro_retries, minval=0)
         trigger_retries = gcmd.get_int("TRIGGER_RETRIES",
                                        self.trigger_retries, minval=0)
+        recover_z_on_failure = gcmd.get("RECOVER_Z_ON_FAILURE",
+                                        self.recover_z_on_failure)
         return {'probe_speed': probe_speed,
                 'lift_speed': lift_speed,
                 'samples': samples,
@@ -506,7 +510,8 @@ class ProbeParameterHelper:
                 'samples_result': samples_result,
                 'tolerance_wipe_macro': tolerance_wipe_macro,
                 'tolerance_macro_retries': tolerance_macro_retries,
-                'trigger_retries': trigger_retries}
+                'trigger_retries': trigger_retries,
+                'recover_z_on_failure': recover_z_on_failure}
 
 # Helper to track multiple probe attempts in a single command
 class ProbeSessionHelper:
@@ -547,14 +552,43 @@ class ProbeSessionHelper:
         curtime = self.printer.get_reactor().monotonic()
         if 'z' not in toolhead.get_status(curtime)['homed_axes']:
             raise self.printer.command_error("Must home before probe")
+        
+        # Get configuration for Z recovery
+        params = self.param_helper.get_probe_params(gcmd)
+        recover_z_on_failure = params.get('recover_z_on_failure', True)
+        
+        # Save original Z position for recovery in case of probe failure
+        original_pos = toolhead.get_position()
+        original_z = original_pos[2]
+        
         try:
             self.hw_probe_session.run_probe(gcmd)
             epos = self.hw_probe_session.pull_probed_results()[0]
         except self.printer.command_error as e:
             reason = str(e)
+            # Check if this is a probe failure (no trigger)
+            is_probe_failure = ("No trigger on" in reason and "after full movement" in reason) or \
+                               ("Timeout during endstop homing" in reason)
+            
+            if is_probe_failure and recover_z_on_failure:
+                # Probe failed - move Z back to original position for safety
+                try:
+                    current_pos = toolhead.get_position()
+                    recovery_pos = [current_pos[0], current_pos[1], original_z]
+                    # Use lift_speed for recovery move (typically slower and safer)
+                    lift_speed = params.get('lift_speed', params.getfloat('speed', 5.0))
+                    gcmd.respond_info("Probe failed - moving Z back to safe position (%.3f -> %.3f)" 
+                                    % (current_pos[2], original_z))
+                    toolhead.manual_move(recovery_pos, lift_speed)
+                    toolhead.wait_moves()
+                except Exception as recovery_error:
+                    gcmd.respond_info("Warning: Failed to recover Z position: %s" % str(recovery_error))
+            
+            # Add hint for timeout errors
             if "Timeout during endstop homing" in reason:
                 reason += HINT_TIMEOUT
             raise self.printer.command_error(reason)
+     
         # Allow axis_twist_compensation to update results
         self.printer.send_event("probe:update_results", epos)
         # Report results

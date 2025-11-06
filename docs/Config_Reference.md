@@ -2144,6 +2144,11 @@ z_offset:
 #   achieved after the given number of retries then an error is
 #   reported. The default is zero which causes an error to be reported
 #   immediately if the probe is triggered prior to movement.
+#recover_z_on_failure: True
+#   If enabled, the Z axis will be moved back to its starting position
+#   when a probe fails to trigger (e.g., "No trigger on probe after full
+#   movement" errors). This helps prevent bed gouging when probe failures
+#   leave the nozzle touching the bed. The default is True.
 #activate_gcode:
 #   A list of G-Code commands to execute prior to each probe attempt.
 #   See docs/Command_Templates.md for G-Code format. This may be
