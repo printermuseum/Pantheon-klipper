@@ -551,7 +551,7 @@ class TapSession:
     def __init__(self, config, tapping_move, param_helper):
         self._param_helper = param_helper
         self._tapping_move = tapping_move
-        self._mcu = tapping_move._mcu_load_cell_probe.get_mcu()
+        self._mcu = tapping_move._load_cell_probing_move._mcu
         self._tmc_mutex = None
         self._tmc_mutex_claimed = False
 
