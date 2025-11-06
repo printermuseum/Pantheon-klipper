@@ -548,28 +548,49 @@ class TappingMove:
 
 # ProbeSession that implements Tap logic
 class TapSession:
-    def __init__(self, config, tapping_move, probe_params_helper):
-        self._printer = config.get_printer()
+    def __init__(self, config, tapping_move, param_helper):
+        self._param_helper = param_helper
         self._tapping_move = tapping_move
-        self._probe_params_helper = probe_params_helper
-        # Session state
-        self._results = []
+        self._mcu = tapping_move._mcu_load_cell_probe.get_mcu()
+        self._tmc_mutex = None
+        self._tmc_mutex_claimed = False
 
     def start_probe_session(self, gcmd):
+        # Claim TMC UART mutex for this MCU to prevent communication conflicts
+        try:
+            # Try relative import first
+            try:
+                from . import tmc_uart
+            except ImportError:
+                # Fall back to absolute import
+                import klippy.extras.tmc_uart as tmc_uart
+            
+            self._tmc_mutex = tmc_uart.lookup_tmc_uart_mutex(self._mcu)
+            self._tmc_mutex.acquire()
+            self._tmc_mutex_claimed = True
+        except Exception as e:
+            # TMC mutex claiming is optional - if it fails, continue without it
+            import logging
+            logging.info("Failed to claim TMC UART mutex during probe session: %s", e)
+            self._tmc_mutex = None
+            self._tmc_mutex_claimed = False
         return self
 
     def end_probe_session(self):
-        self._results = []
+        # Release TMC UART mutex if we claimed it
+        if self._tmc_mutex_claimed and self._tmc_mutex is not None:
+            try:
+                self._tmc_mutex.release()
+                self._tmc_mutex_claimed = False
+            except Exception as e:
+                import logging
+                logging.warning("Failed to release TMC UART mutex after probe session: %s", e)
 
-    # probe until a single good sample is returned or retries are exhausted
     def run_probe(self, gcmd):
-        epos, is_good = self._tapping_move.run_tap(gcmd)
-        self._results.append(epos)
+        return self._tapping_move.run_probe(gcmd)
 
     def pull_probed_results(self):
-        res = self._results
-        self._results = []
-        return res
+        return self._tapping_move.pull_probed_results()
 
 
 class LoadCellProbeCommands:
