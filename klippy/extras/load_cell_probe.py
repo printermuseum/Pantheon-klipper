@@ -551,7 +551,6 @@ class TapSession:
     def __init__(self, config, tapping_move, param_helper):
         self._param_helper = param_helper
         self._tapping_move = tapping_move
-        self._probe_params_helper = probe_params_helper
         # Session state
         self._results = []
 
