@@ -556,10 +556,8 @@ class ProbeSessionHelper:
         # Get configuration for Z recovery
         params = self.param_helper.get_probe_params(gcmd)
         recover_z_on_failure = params.get('recover_z_on_failure', True)
+        recover_z_height = params.getfloat('recover_z_height', 30.0)
         
-        # Save original Z position for recovery in case of probe failure
-        original_pos = toolhead.get_position()
-        original_z = original_pos[2]
         
         try:
             self.hw_probe_session.run_probe(gcmd)
@@ -574,11 +572,11 @@ class ProbeSessionHelper:
                 # Probe failed - move Z back to original position for safety
                 try:
                     current_pos = toolhead.get_position()
-                    recovery_pos = [current_pos[0], current_pos[1], original_z]
+                    recovery_pos = [current_pos[0], current_pos[1], recover_z_height]
                     # Use lift_speed for recovery move (typically slower and safer)
-                    lift_speed = params.get('lift_speed', params.getfloat('speed', 5.0))
+                    lift_speed = params.getfloat('lift_speed', params.getfloat('speed', 5.0))
                     gcmd.respond_info("Probe failed - moving Z back to safe position (%.3f -> %.3f)" 
-                                    % (current_pos[2], original_z))
+                                    % (current_pos[2], recover_z_height))
                     toolhead.manual_move(recovery_pos, lift_speed)
                     toolhead.wait_moves()
                 except Exception as recovery_error:
