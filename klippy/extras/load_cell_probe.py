@@ -551,6 +551,10 @@ class TapSession:
     def __init__(self, config, tapping_move, param_helper):
         self._param_helper = param_helper
         self._tapping_move = tapping_move
+        self._probe_params_helper = probe_params_helper
+        # Session state
+        self._results = []
+
         self._mcu = tapping_move._load_cell_probing_move._mcu
         self._tmc_mutex = None
         self._tmc_mutex_claimed = False
@@ -577,6 +581,7 @@ class TapSession:
         return self
 
     def end_probe_session(self):
+        self._results = []
         # Release TMC UART mutex if we claimed it
         if self._tmc_mutex_claimed and self._tmc_mutex is not None:
             try:
@@ -587,10 +592,14 @@ class TapSession:
                 logging.warning("Failed to release TMC UART mutex after probe session: %s", e)
 
     def run_probe(self, gcmd):
-        return self._tapping_move.run_probe(gcmd)
+        epos, is_good = self._tapping_move.run_tap(gcmd)
+        self._results.append(epos)
 
     def pull_probed_results(self):
-        return self._tapping_move.pull_probed_results()
+        res = self._results
+        self._results = []
+        return res
+
 
 
 class LoadCellProbeCommands:
