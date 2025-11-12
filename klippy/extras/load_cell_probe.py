@@ -557,8 +557,24 @@ class TapSession:
         self._mcu = tapping_move._load_cell_probing_move._mcu
         self._tmc_mutex = None
         self._tmc_mutex_claimed = False
+        
+        # Get references for disabling data stream during probing
+        self._load_cell_probe = tapping_move._load_cell_probing_move._mcu_load_cell_probe
+        self._sensor = tapping_move._load_cell_probing_move._load_cell.get_sensor()
+        self._data_stream_disabled = False
 
     def start_probe_session(self, gcmd):
+        # Disable load cell data stream during probing since firmware handles threshold detection
+        try:
+            self._sensor.attach_load_cell_probe(0)  # Detach by passing 0 as OID
+            self._data_stream_disabled = True
+            import logging
+            logging.info("Disabled load cell data stream during probe session")
+        except Exception as e:
+            import logging
+            logging.warning("Failed to disable load cell data stream: %s", e)
+            self._data_stream_disabled = False
+        
         # Claim TMC UART mutex for this MCU to prevent communication conflicts
         try:
             # Try relative import first
@@ -581,6 +597,18 @@ class TapSession:
 
     def end_probe_session(self):
         self._results = []
+        
+        # Re-enable load cell data stream after probing
+        if self._data_stream_disabled:
+            try:
+                self._sensor.attach_load_cell_probe(self._load_cell_probe.get_oid())
+                self._data_stream_disabled = False
+                import logging
+                logging.info("Re-enabled load cell data stream after probe session")
+            except Exception as e:
+                import logging
+                logging.warning("Failed to re-enable load cell data stream: %s", e)
+        
         # Release TMC UART mutex if we claimed it
         if self._tmc_mutex_claimed and self._tmc_mutex is not None:
             try:
