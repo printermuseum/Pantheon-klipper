@@ -47,11 +47,6 @@ class DumpStepper:
         data, cdata = self.get_step_queue(self.last_batch_clock, 1<<63)
         if not data:
             return {}
-        for i, d in enumerate(data):
-            if not d.step_count:
-                # End block on a set_position marker to simplify timing
-                del data[i+1:]
-                break
         clock_to_print_time = self.mcu_stepper.get_mcu().clock_to_print_time
         first = data[0]
         first_clock = first.first_clock
@@ -61,8 +56,8 @@ class DumpStepper:
         mcu_pos = first.start_position
         start_position = self.mcu_stepper.mcu_to_commanded_position(mcu_pos)
         step_dist = self.mcu_stepper.get_step_dist()
-        tdata = [(s.interval, s.step_count, s.add) for s in data]
-        return {"data": tdata, "start_position": start_position,
+        d = [(s.interval, s.step_count, s.add) for s in data]
+        return {"data": d, "start_position": start_position,
                 "start_mcu_position": mcu_pos, "step_distance": step_dist,
                 "first_clock": first_clock, "first_step_time": first_time,
                 "last_clock": last_clock, "last_step_time": last_time}
@@ -76,7 +71,6 @@ class DumpTrapQ:
         self.name = name
         self.trapq = trapq
         self.last_batch_msg = (0., 0.)
-        self.motion_queuing = printer.lookup_object("motion_queuing")
         self.batch_bulk = bulk_sensor.BatchBulkHelper(printer,
                                                       self._process_batch)
         api_resp = {'header': ('time', 'duration', 'start_velocity',
@@ -127,12 +121,6 @@ class DumpTrapQ:
         d = [(m.print_time, m.move_t, m.start_v, m.accel,
               (m.start_x, m.start_y, m.start_z), (m.x_r, m.y_r, m.z_r))
              for m in data]
-        if d:
-            start_drip_time = self.motion_queuing.check_drip_timing()
-            if start_drip_time is not None:
-                # If homing, delay sending trapq entries that may change
-                while d and d[-1][0] + d[-1][1] >= start_drip_time:
-                    d.pop()
         if d and d[0] == self.last_batch_msg:
             d.pop(0)
         if not d:
@@ -146,7 +134,7 @@ class PrinterMotionReport:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.steppers = {}
-        self.dtrapqs = {}
+        self.trapqs = {}
         # get_status information
         self.next_status_time = 0.
         gcode = self.printer.lookup_object('gcode')
@@ -157,8 +145,7 @@ class PrinterMotionReport:
         }
         # Register handlers
         self.printer.register_event_handler("klippy:connect", self._connect)
-        self.printer.register_event_handler("klippy:analyze_shutdown",
-                                            self._handle_analyze_shutdown)
+        self.printer.register_event_handler("klippy:shutdown", self._shutdown)
     def register_stepper(self, config, mcu_stepper):
         ds = DumpStepper(self.printer, mcu_stepper)
         self.steppers[mcu_stepper.get_name()] = ds
@@ -166,7 +153,7 @@ class PrinterMotionReport:
         # Lookup toolhead trapq
         toolhead = self.printer.lookup_object("toolhead")
         trapq = toolhead.get_trapq()
-        self.dtrapqs['toolhead'] = DumpTrapQ(self.printer, 'toolhead', trapq)
+        self.trapqs['toolhead'] = DumpTrapQ(self.printer, 'toolhead', trapq)
         # Lookup extruder trapqs
         for i in range(99):
             ename = "extruder%d" % (i,)
@@ -176,44 +163,45 @@ class PrinterMotionReport:
             if extruder is None:
                 break
             etrapq = extruder.get_trapq()
-            self.dtrapqs[ename] = DumpTrapQ(self.printer, ename, etrapq)
+            self.trapqs[ename] = DumpTrapQ(self.printer, ename, etrapq)
         # Populate 'trapq' and 'steppers' in get_status result
         self.last_status['steppers'] = list(sorted(self.steppers.keys()))
-        self.last_status['trapq'] = list(sorted(self.dtrapqs.keys()))
+        self.last_status['trapq'] = list(sorted(self.trapqs.keys()))
     # Shutdown handling
-    def _handle_analyze_shutdown(self, msg, details):
-        if msg != "MCU shutdown":
-            return
-        mcu = self.printer.lookup_object(details.get("mcu"), None)
-        if mcu is None or details.get("shutdown_clock") is None:
-            return
-        shutdown_clock = details["shutdown_clock"]
-        shutdown_time = mcu.clock_to_print_time(shutdown_clock)
-        clock_100ms = mcu.seconds_to_clock(0.100)
-        start_clock = max(0, shutdown_clock - clock_100ms)
-        end_clock = shutdown_clock + clock_100ms
+    def _dump_shutdown(self, eventtime):
         # Log stepper queue_steps on mcu that started shutdown (if any)
+        shutdown_time = NEVER_TIME
         for dstepper in self.steppers.values():
-            if dstepper.mcu_stepper.get_mcu() is not mcu:
+            mcu = dstepper.mcu_stepper.get_mcu()
+            sc = mcu.get_shutdown_clock()
+            if not sc:
                 continue
+            shutdown_time = min(shutdown_time, mcu.clock_to_print_time(sc))
+            clock_100ms = mcu.seconds_to_clock(0.100)
+            start_clock = max(0, sc - clock_100ms)
+            end_clock = sc + clock_100ms
             data, cdata = dstepper.get_step_queue(start_clock, end_clock)
             dstepper.log_steps(data)
+        if shutdown_time >= NEVER_TIME:
+            return
         # Log trapqs around time of shutdown
-        for dtrapq in self.dtrapqs.values():
+        for dtrapq in self.trapqs.values():
             data, cdata = dtrapq.extract_trapq(shutdown_time - .100,
                                                shutdown_time + .100)
             dtrapq.log_trapq(data)
         # Log estimated toolhead position at time of shutdown
-        dtrapq = self.dtrapqs.get('toolhead')
+        dtrapq = self.trapqs.get('toolhead')
         if dtrapq is None:
             return
         pos, velocity = dtrapq.get_trapq_position(shutdown_time)
         if pos is not None:
             logging.info("Requested toolhead position at shutdown time %.6f: %s"
                          , shutdown_time, pos)
+    def _shutdown(self):
+        self.printer.get_reactor().register_callback(self._dump_shutdown)
     # Status reporting
     def get_status(self, eventtime):
-        if eventtime < self.next_status_time or not self.dtrapqs:
+        if eventtime < self.next_status_time or not self.trapqs:
             return self.last_status
         self.next_status_time = eventtime + STATUS_REFRESH_TIME
         xyzpos = (0., 0., 0.)
@@ -222,13 +210,13 @@ class PrinterMotionReport:
         # Calculate current requested toolhead position
         mcu = self.printer.lookup_object('mcu')
         print_time = mcu.estimated_print_time(eventtime)
-        pos, velocity = self.dtrapqs['toolhead'].get_trapq_position(print_time)
+        pos, velocity = self.trapqs['toolhead'].get_trapq_position(print_time)
         if pos is not None:
             xyzpos = pos[:3]
             xyzvelocity = velocity
         # Calculate requested position of currently active extruder
         toolhead = self.printer.lookup_object('toolhead')
-        ehandler = self.dtrapqs.get(toolhead.get_extruder().get_name())
+        ehandler = self.trapqs.get(toolhead.get_extruder().get_name())
         if ehandler is not None:
             pos, velocity = ehandler.get_trapq_position(print_time)
             if pos is not None:
