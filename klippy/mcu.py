@@ -46,8 +46,12 @@ class RetryAsyncCommand:
             query_time = self.reactor.monotonic()
             if query_time > timeout_time:
                 self.serial.register_response(None, self.name, self.oid)
-                raise serialhdl.error("Timeout on wait for '%s' response"
-                                      % (self.name,))
+                if(self.name in ['tmcuart_response']):
+                    logging.warning("Timeout on wait for '%s' response"
+                                    % (self.name,))
+                else:
+                    raise serialhdl.error("Timeout on wait for '%s' response"
+                                        % (self.name,))
             self.serial.raw_send(cmd, minclock, minclock, cmd_queue)
 
 # Wrapper around query commands

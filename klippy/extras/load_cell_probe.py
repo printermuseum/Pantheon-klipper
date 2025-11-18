@@ -548,20 +548,76 @@ class TappingMove:
 
 # ProbeSession that implements Tap logic
 class TapSession:
-    def __init__(self, config, tapping_move, probe_params_helper):
-        self._printer = config.get_printer()
+    def __init__(self, config, tapping_move, param_helper):
+        self._param_helper = param_helper
         self._tapping_move = tapping_move
-        self._probe_params_helper = probe_params_helper
         # Session state
         self._results = []
 
+        self._mcu = tapping_move._load_cell_probing_move._mcu
+        self._tmc_mutex = None
+        self._tmc_mutex_claimed = False
+        
+        # Get references for disabling data stream during probing
+        self._load_cell_probe = tapping_move._load_cell_probing_move._mcu_load_cell_probe
+        self._sensor = tapping_move._load_cell_probing_move._load_cell.get_sensor()
+        self._data_stream_disabled = False
+
     def start_probe_session(self, gcmd):
+        # Disable load cell data stream during probing since firmware handles threshold detection
+        try:
+            self._sensor.attach_load_cell_probe(0)  # Detach by passing 0 as OID
+            self._data_stream_disabled = True
+            import logging
+            logging.info("Disabled load cell data stream during probe session")
+        except Exception as e:
+            import logging
+            logging.warning("Failed to disable load cell data stream: %s", e)
+            self._data_stream_disabled = False
+        
+        # Claim TMC UART mutex for this MCU to prevent communication conflicts
+        try:
+            # Try relative import first
+            try:
+                from . import tmc_uart
+            except ImportError:
+                # Fall back to absolute import
+                import klippy.extras.tmc_uart as tmc_uart
+            
+            self._tmc_mutex = tmc_uart.lookup_tmc_uart_mutex(self._mcu)
+            self._tmc_mutex.acquire()
+            self._tmc_mutex_claimed = True
+        except Exception as e:
+            # TMC mutex claiming is optional - if it fails, continue without it
+            import logging
+            logging.info("Failed to claim TMC UART mutex during probe session: %s", e)
+            self._tmc_mutex = None
+            self._tmc_mutex_claimed = False
         return self
 
     def end_probe_session(self):
         self._results = []
+        
+        # Re-enable load cell data stream after probing
+        if self._data_stream_disabled:
+            try:
+                self._sensor.attach_load_cell_probe(self._load_cell_probe.get_oid())
+                self._data_stream_disabled = False
+                import logging
+                logging.info("Re-enabled load cell data stream after probe session")
+            except Exception as e:
+                import logging
+                logging.warning("Failed to re-enable load cell data stream: %s", e)
+        
+        # Release TMC UART mutex if we claimed it
+        if self._tmc_mutex_claimed and self._tmc_mutex is not None:
+            try:
+                self._tmc_mutex.release()
+                self._tmc_mutex_claimed = False
+            except Exception as e:
+                import logging
+                logging.warning("Failed to release TMC UART mutex after probe session: %s", e)
 
-    # probe until a single good sample is returned or retries are exhausted
     def run_probe(self, gcmd):
         epos, is_good = self._tapping_move.run_tap(gcmd)
         self._results.append(epos)
@@ -570,6 +626,7 @@ class TapSession:
         res = self._results
         self._results = []
         return res
+
 
 
 class LoadCellProbeCommands:
