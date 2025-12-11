@@ -457,11 +457,6 @@ class LoadCell:
         printer.register_event_handler("klippy:ready", self._handle_ready)
 
     def _handle_do_ready(self, eventtime):
-        # REMOVED: Don't permanently register sensor client
-        # The sensor will start/stop automatically based on active clients
-        # self.sensor.add_client(self._sensor_data_event)
-        # self.add_client(self._track_force)
-        # announce calibration status on ready
         if self.is_calibrated():
             self.printer.send_event("load_cell:calibrate", self)
         if self.is_tared():
