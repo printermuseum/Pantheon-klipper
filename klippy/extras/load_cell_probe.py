@@ -523,9 +523,96 @@ class TappingMove:
 
     # perform a probing move and a pullback move
     def run_tap(self, gcmd):
+        t_tap_start = time.time()
+        logging.info("LOAD_CELL_TIMING: ===== TappingMove.run_tap START =====")
+        
+        # do the descending move
+        t_before_probing_move = time.time()
         epos, collector = self._load_cell_probing_move.probing_move(gcmd)
+        t_after_probing_move = time.time()
+        logging.info("LOAD_CELL_TIMING: probing_move completed: +%.3fms", 
+                     (t_after_probing_move - t_before_probing_move) * 1000)
+        logging.info("LOAD_CELL_TIMING: epos: %.6f, %.6f, %.6f", 
+                     epos[0], epos[1], epos[2])
+        
+        # Get move end time BEFORE starting retract
+        t_before_toolhead = time.time()
+        toolhead = self._printer.lookup_object('toolhead')
+        t_after_toolhead = time.time()
+        logging.info("LOAD_CELL_TIMING: lookup toolhead: +%.3fms", 
+                     (t_after_toolhead - t_before_toolhead) * 1000)
+        
+        t_before_flush = time.time()
+        toolhead.flush_step_generation()
+        t_after_flush = time.time()
+        logging.info("LOAD_CELL_TIMING: flush_step_generation: +%.3fms", 
+                     (t_after_flush - t_before_flush) * 1000)
+        
+        t_before_move_time = time.time()
+        move_end = toolhead.get_last_move_time()
+        t_after_move_time = time.time()
+        logging.info("LOAD_CELL_TIMING: get_last_move_time: +%.3fms (move_end=%.3f)", 
+                     (t_after_move_time - t_before_move_time) * 1000, move_end)
+        
+        # *** FIX: START RETRACT IMMEDIATELY TO AVOID SITTING ON BED ***
+        params = self._load_cell_probing_move._param_helper.get_probe_params(gcmd)
+        retract_dist = params.get('sample_retract_dist', 2.0)
+        lift_speed = params.get('lift_speed', 5.0)
+        
+        current_pos = toolhead.get_position()
+        retract_pos = list(current_pos)
+        retract_pos[2] += retract_dist
+        
+        t_before_retract = time.time()
+        logging.info("LOAD_CELL_TIMING: *** IMMEDIATE RETRACT from %.3f to %.3f ***", 
+                     current_pos[2], retract_pos[2])
+        toolhead.manual_move(retract_pos, lift_speed)
+        t_after_retract = time.time()
+        logging.info("LOAD_CELL_TIMING: Retract queued: +%.3fms (executing in background)", 
+                     (t_after_retract - t_before_retract) * 1000)
+        
+        # NOW collect samples WHILE retract is happening
+        t_before_collect = time.time()
+        logging.info("LOAD_CELL_TIMING: Collecting samples while retracting...")
+        results = collector.collect_until(move_end)
+        t_after_collect = time.time()
+        logging.info("LOAD_CELL_TIMING: collector.collect_until: +%.3fms (during retract)", 
+                     (t_after_collect - t_before_collect) * 1000)
+        
+        # Ensure retract completes
+        t_before_wait = time.time()
+        toolhead.wait_moves()
+        t_after_wait = time.time()
+        logging.info("LOAD_CELL_TIMING: wait_moves (retract complete): +%.3fms", 
+                     (t_after_wait - t_before_wait) * 1000)
+        
+        t_before_check = time.time()
+        samples = check_sensor_errors(results, self._printer)
+        t_after_check = time.time()
+        logging.info("LOAD_CELL_TIMING: check_sensor_errors: +%.3fms (samples=%d)", 
+                     (t_after_check - t_before_check) * 1000, len(samples))
+        
+        # Analyze the tap data
+        t_before_analysis = time.time()
+        ppa = TapAnalysis(samples)
+        t_after_analysis = time.time()
+        logging.info("LOAD_CELL_TIMING: TapAnalysis: +%.3fms", 
+                     (t_after_analysis - t_before_analysis) * 1000)
+        
+        # broadcast tap event data:
+        t_before_broadcast = time.time()
+        self._clients.send({'tap': ppa.to_dict()})
+        t_after_broadcast = time.time()
+        logging.info("LOAD_CELL_TIMING: broadcast tap event: +%.3fms", 
+                     (t_after_broadcast - t_before_broadcast) * 1000)
+        
         self._is_last_result_valid = True
         self._last_result = epos[2]
+        
+        t_tap_end = time.time()
+        logging.info("LOAD_CELL_TIMING: run_tap total: %.3fms (FIXED VERSION)", 
+                     (t_tap_end - t_tap_start) * 1000)
+        logging.info("LOAD_CELL_TIMING: ===== TappingMove.run_tap END (IMMEDIATE RETRACT) =====")
         return epos, self._is_last_result_valid
 
     def get_status(self, eventtime):
