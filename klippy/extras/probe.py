@@ -701,7 +701,6 @@ class ProbePointsHelper:
             # Use appropriate offset based on operation type
             if self.is_bed_mesh:
                 target_z = self.last_probed_z + self.bed_mesh_probe_z_offset
-                return
             else:
                 target_z = self.last_probed_z + self.z_tilt_probe_z_offset
         self._move([None, None, target_z], speed)
