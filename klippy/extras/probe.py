@@ -669,7 +669,12 @@ class ProbePointsHelper:
         self.probe_offsets = (0., 0., 0.)
         self.manual_results = []
         self.last_probed_z = None  # Track last probed Z height
-        self.dynamic_lift_offset = config.getfloat('dynamic_lift_offset', 5.0, above=0.)
+        self.z_tilt_probe_z_offset = config.getfloat('z_tilt_probe_z_offset', 5.0, above=0.)
+        self.bed_mesh_probe_z_offset = config.getfloat('bed_mesh_probe_z_offset', None)
+        # If bed_mesh_probe_z_offset not specified, fall back to z_tilt_probe_z_offset
+        if self.bed_mesh_probe_z_offset is None:
+            self.bed_mesh_probe_z_offset = self.z_tilt_probe_z_offset
+        self.is_bed_mesh = False  # Track if this is a bed_mesh operation
     def minimum_points(self,n):
         if len(self.probe_points) < n:
             raise self.printer.config_error(
@@ -693,8 +698,12 @@ class ProbePointsHelper:
             # Use configured horizontal_move_z for first probe
             target_z = self.horizontal_move_z
         else:
-            # Use last probed height + offset for subsequent probes
-            target_z = self.last_probed_z + self.dynamic_lift_offset
+            # Use appropriate offset based on operation type
+            if self.is_bed_mesh:
+                target_z = self.last_probed_z + self.bed_mesh_probe_z_offset
+                return
+            else:
+                target_z = self.last_probed_z + self.z_tilt_probe_z_offset
         self._move([None, None, target_z], speed)
     def _invoke_callback(self, results):
         # Flush lookahead queue
@@ -718,6 +727,15 @@ class ProbePointsHelper:
         def_move_z = self.default_horizontal_move_z
         self.horizontal_move_z = gcmd.get_float('HORIZONTAL_MOVE_Z',
                                                 def_move_z)
+        # Detect if this is a bed_mesh operation
+        # Check if PROBE_TYPE parameter is set, or fall back to checking config name
+        probe_type = gcmd.get('PROBE_TYPE', None)
+        if probe_type == 'bed_mesh':
+            self.is_bed_mesh = True
+        elif 'bed_mesh' in self.name.lower():
+            self.is_bed_mesh = True
+        else:
+            self.is_bed_mesh = False
         # Reset last_probed_z at start of new probing sequence
         self.last_probed_z = None
         if probe is None or method == 'manual':
