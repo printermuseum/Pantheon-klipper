@@ -439,6 +439,7 @@ class LoadCell:
         self.sensor = sensor   # must implement BulkSensorAdc
         buffer_size = sensor.get_samples_per_second() // 2
         self._force_buffer = collections.deque(maxlen=buffer_size)
+        self._sensor_client_active = False  # Track if we're registered with sensor
         self.reference_tare_counts = config.getint('reference_tare_counts',
                                                    default=None)
         self.tare_counts = self.reference_tare_counts
@@ -456,9 +457,6 @@ class LoadCell:
         printer.register_event_handler("klippy:ready", self._handle_ready)
 
     def _handle_do_ready(self, eventtime):
-        self.sensor.add_client(self._sensor_data_event)
-        self.add_client(self._track_force)
-        # announce calibration status on ready
         if self.is_calibrated():
             self.printer.send_event("load_cell:calibrate", self)
         if self.is_tared():
@@ -480,11 +478,27 @@ class LoadCell:
                             self.tare_counts])
         msg = {'data': samples, 'errors': errors, 'overflows': overflows}
         self.clients.send(msg)
-        return True
+        # Track force for status updates
+        if self.is_calibrated() and self.is_tared():
+            for sample in samples:
+                if sample[1] is not None:  # force can be None if not calibrated
+                    self._force_buffer.append(sample[1])
+        # Return False when no clients remain to stop the sensor
+        has_clients = len(self.clients.client_cbs) > 0
+        if not has_clients:
+            self._sensor_client_active = False
+            logging.info("LoadCell '%s': Sensor stopping (no clients)", self.name)
+        return has_clients
 
     # get internal events of force data
     def add_client(self, callback):
         self.clients.add_client(callback)
+        # Start sensor if this is the first client
+        if not self._sensor_client_active and len(self.clients.client_cbs) > 0:
+            self._sensor_client_active = True
+            self.sensor.add_client(self._sensor_data_event)
+            logging.info("LoadCell '%s': Starting sensor (clients: %d)", 
+                        self.name, len(self.clients.client_cbs))
 
     def tare(self, tare_counts):
         self.tare_counts = int(tare_counts)
@@ -537,16 +551,6 @@ class LoadCell:
                 raise self.printer.command_error(
                     "Some samples are saturated (+/-100%)")
         return avg(select_column(samples, 2))
-
-    # Provide ongoing force tracking/averaging for status updates
-    def _track_force(self, msg):
-        if not (self.is_calibrated() and self.is_tared()):
-            return True
-        samples = msg['data']
-        # selectColumn unusable here because Python 2 lacks deque.extend
-        for sample in samples:
-            self._force_buffer.append(sample[1])
-        return True
 
     def _force_g(self):
         if (self.is_calibrated() and self.is_tared()

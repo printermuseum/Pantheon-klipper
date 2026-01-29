@@ -134,7 +134,8 @@ class ADS1220:
         self.query_ads1220_cmd = self.mcu.lookup_command(
             "query_ads1220 oid=%c rest_ticks=%u", cq=cmdqueue)
         self.attach_probe_cmd = self.mcu.lookup_command(
-            "ads1220_attach_load_cell_probe oid=%c load_cell_probe_oid=%c")
+            "ads1220_attach_load_cell_probe oid=%c load_cell_probe_oid=%c",
+            cq=cmdqueue)
         self.ffreader.setup_query_command("query_ads1220_status oid=%c",
                                           oid=self.oid, cq=cmdqueue)
 
@@ -186,38 +187,6 @@ class ADS1220:
         self.query_ads1220_cmd.send_wait_ack([self.oid, 0])
         self.ffreader.note_end()
         logging.info("ADS1220 finished '%s' measurements", self.name)
-
-    def adjust_sample_rate_multiplier(self, multiplier=1.0):
-        """Adjust the effective sampling rate by modifying the rest_ticks multiplier.
-        This is safer than stopping/starting the query command."""
-        
-        # Safety checks
-        if self.query_ads1220_cmd is None:
-            logging.warning("ADS1220 not initialized yet")
-            return False
-        
-        if self.printer.is_shutdown():
-            return False
-            
-        # Check if we're in a state where we can safely adjust
-        if not hasattr(self, 'oid') or self.oid is None:
-            logging.warning("ADS1220 not properly initialized")
-            return False
-        
-        # Calculate new rest_ticks with the multiplier
-        try:
-            base_rest_ticks = self.mcu.seconds_to_clock(1. / (10. * self.sps))
-            new_rest_ticks = int(base_rest_ticks * multiplier)
-            
-            # Just send new timing without stopping
-            self.query_ads1220_cmd.send([self.oid, new_rest_ticks])
-            effective_sps = self.sps / multiplier
-            logging.info("ADS1220 sample rate adjusted to ~%d SPS (multiplier: %.1f)", 
-                        int(effective_sps), multiplier)
-            return True
-        except Exception as e:
-            logging.warning("Failed to adjust ADS1220 sample rate: %s", e)
-            return False
 
     def _process_batch(self, eventtime):
         samples = self.ffreader.pull_samples()

@@ -532,9 +532,9 @@ class TappingMove:
         results = collector.collect_until(move_end)
         samples = check_sensor_errors(results, self._printer)
         # Analyze the tap data
-        ppa = TapAnalysis(samples)
+        #ppa = TapAnalysis(samples)
         # broadcast tap event data:
-        self._clients.send({'tap': ppa.to_dict()})
+        #self._clients.send({'tap': ppa.to_dict()})
         self._is_last_result_valid = True
         self._last_result = epos[2]
         return epos, self._is_last_result_valid
