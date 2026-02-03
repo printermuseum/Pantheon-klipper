@@ -126,11 +126,6 @@ class MCU_queued_pwm:
         self._send_update(clock, v)
     def _flush_notification(self, print_time, clock):
         if self._last_value != self._default_value:
-            # Ensure we don't fall too far behind by limiting catch-up
-            # to avoid violating max_duration constraints on the MCU
-            min_clock = clock - self._duration_ticks
-            if self._last_clock < min_clock:
-                self._last_clock = min_clock
             while clock >= self._last_clock + self._duration_ticks:
                 self._send_update(self._last_clock + self._duration_ticks,
                                   self._last_value)
