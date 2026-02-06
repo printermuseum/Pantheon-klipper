@@ -667,7 +667,14 @@ class ProbePointsHelper:
         # Internal probing state
         self.lift_speed = self.speed
         self.probe_offsets = (0., 0., 0.)
-        self.results = []
+        self.manual_results = []
+        self.last_probed_z = None  # Track last probed Z height
+        self.z_tilt_probe_z_offset = config.getfloat('z_tilt_probe_z_offset', 5.0, above=0.)
+        self.bed_mesh_probe_z_offset = config.getfloat('bed_mesh_probe_z_offset', None)
+        # If bed_mesh_probe_z_offset not specified, fall back to z_tilt_probe_z_offset
+        if self.bed_mesh_probe_z_offset is None:
+            self.bed_mesh_probe_z_offset = self.z_tilt_probe_z_offset
+        self.is_bed_mesh = False  # Track if this is a bed_mesh operation
     def minimum_points(self,n):
         if len(self.probe_points) < n:
             raise self.printer.config_error(
@@ -686,14 +693,25 @@ class ProbePointsHelper:
         if is_first:
             # Use full speed to first probe position
             speed = self.speed
-        toolhead.manual_move([None, None, self.horizontal_move_z], speed)
-        # Check if done probing
-        if len(self.results) >= len(self.probe_points):
-            toolhead.get_last_move_time()
-            res = self.finalize_callback(self.probe_offsets, self.results)
-            if res != "retry":
-                return True
-            self.results = []
+        # Determine the Z height to move to
+        if is_first or self.last_probed_z is None:
+            # Use configured horizontal_move_z for first probe
+            target_z = self.horizontal_move_z
+        else:
+            # Use appropriate offset based on operation type
+            if self.is_bed_mesh:
+                target_z = self.last_probed_z + self.bed_mesh_probe_z_offset
+            else:
+                target_z = self.last_probed_z + self.z_tilt_probe_z_offset
+        self._move([None, None, target_z], speed)
+    def _invoke_callback(self, results):
+        # Flush lookahead queue
+        toolhead = self.printer.lookup_object('toolhead')
+        toolhead.get_last_move_time()
+        # Invoke callback
+        res = self.finalize_callback(self.probe_offsets, results)
+        return res != "retry"
+    def _move_next(self, probe_num):
         # Move to next XY probe point
         nextpos = list(self.probe_points[probe_num])
         if self.use_offsets:
@@ -708,7 +726,18 @@ class ProbePointsHelper:
         def_move_z = self.default_horizontal_move_z
         self.horizontal_move_z = gcmd.get_float('HORIZONTAL_MOVE_Z',
                                                 def_move_z)
-        if probe is None or method != 'automatic':
+        # Detect if this is a bed_mesh operation
+        # Check if PROBE_TYPE parameter is set, or fall back to checking config name
+        probe_type = gcmd.get('PROBE_TYPE', None)
+        if probe_type == 'bed_mesh':
+            self.is_bed_mesh = True
+        elif 'bed_mesh' in self.name.lower():
+            self.is_bed_mesh = True
+        else:
+            self.is_bed_mesh = False
+        # Reset last_probed_z at start of new probing sequence
+        self.last_probed_z = None
+        if probe is None or method == 'manual':
             # Manual probe
             self.lift_speed = self.speed
             self.probe_offsets = (0., 0., 0.)
@@ -721,14 +750,55 @@ class ProbePointsHelper:
         if self.horizontal_move_z < self.probe_offsets[2]:
             raise gcmd.error("horizontal_move_z can't be less than"
                              " probe's z_offset")
-        probe.multi_probe_begin()
-        while 1:
-            done = self._move_next()
-            if done:
-                break
-            pos = probe.run_probe(gcmd)
-            self.results.append(pos)
-        probe.multi_probe_end()
+        probe_session = probe.start_probe_session(gcmd)
+        macro_retries = 0
+        max_macro_retries = probe.get_probe_params(gcmd)['tolerance_macro_retries']
+        
+        while True:  # Outer loop for macro retries
+            try:
+                probe_num = 0
+                while 1:
+                    self._raise_tool(not probe_num)
+                    if probe_num >= len(self.probe_points):
+                        results = probe_session.pull_probed_results()
+                        done = self._invoke_callback(results)
+                        if done:
+                            break
+                        # Caller wants a "retry" - restart probing
+                        probe_num = 0
+                        self.last_probed_z = None  # Reset on retry
+                    self._move_next(probe_num)
+                    probe_session.run_probe(gcmd)
+                    # Update last_probed_z after successful probe
+                    if probe_session.results:
+                        self.last_probed_z = probe_session.results[-1][2]
+                    probe_num += 1
+                break  # Success - exit macro retry loop
+                
+            except ProbeToleranceExceededError as e:
+                self.last_probed_z = None
+                if macro_retries >= max_macro_retries:
+                    probe_session.end_probe_session()
+                    raise gcmd.error("Probe samples exceed tolerance after %d macro retries" % max_macro_retries)
+                
+                gcmd.respond_info("Probe tolerance exceeded. Running wipe macro and restarting entire probing sequence...")
+                macro_retries += 1
+                
+                # End current probe session before running macro
+                probe_session.end_probe_session()
+                
+                # Run the wipe macro
+                gcode = self.printer.lookup_object('gcode')
+                try:
+                    gcode.run_script_from_command(e.wipe_macro)
+                    gcmd.respond_info("Wipe macro completed successfully")
+                except Exception as macro_error:
+                    gcmd.respond_info("Warning: Wipe macro failed: %s" % str(macro_error))
+                
+                # Start a new probe session for retry
+                probe_session = probe.start_probe_session(gcmd)
+        
+        probe_session.end_probe_session()
     def _manual_probe_start(self):
         self._raise_tool(not self.manual_results)
         if len(self.manual_results) >= len(self.probe_points):
@@ -841,4 +911,4 @@ class PrinterProbe:
         return self.probe_session.start_probe_session(gcmd)
 
 def load_config(config):
-    return PrinterProbe(config, ProbeEndstopWrapper(config))
+    return PrinterProbe(config)
