@@ -1438,6 +1438,34 @@ See also: [extended g-code commands](G-Codes.md#z_thermal_adjust).
 #   parameter.
 ```
 
+### [secondary_z_thermal_adjust]
+
+A second, independent instance of [z_thermal_adjust](#z_thermal_adjust) for use
+with a second frame temperature sensor. The adjustments from
+`[z_thermal_adjust]` and `[secondary_z_thermal_adjust]` stack additively, so
+each sensor/coefficient pair contributes its own correction to the final
+applied Z offset. Each instance has its own reference temperature (reset
+independently on Z homing), its own `z_adjust_off_above` / `max_z_adjustment`
+limits, and its own status object.
+
+See also: [extended g-code commands](G-Codes.md#secondary_z_thermal_adjust).
+
+All configuration parameters are identical to `[z_thermal_adjust]`; refer to
+that section for descriptions.
+
+```
+[secondary_z_thermal_adjust]
+#temp_coeff:
+#smooth_time:
+#z_adjust_off_above:
+#max_z_adjustment:
+#sensor_type:
+#sensor_pin:
+#min_temp:
+#max_temp:
+#gcode_id:
+```
+
 ## Customized homing
 
 ### [safe_z_home]

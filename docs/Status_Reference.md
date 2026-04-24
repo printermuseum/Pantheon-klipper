@@ -621,6 +621,14 @@ is defined).
 - `z_adjust_ref_temperature`: Current reference temperature used for calculation
   of Z `current_z_adjust` [degC].
 
+## secondary_z_thermal_adjust
+
+The following information is available in the `secondary_z_thermal_adjust`
+object (this object is available if
+[secondary_z_thermal_adjust](Config_Reference.md#secondary_z_thermal_adjust) is
+defined). The fields are identical to those of `z_thermal_adjust` but report
+the state of the secondary instance only.
+
 ## z_tilt
 
 The following information is available in the `z_tilt` object (this

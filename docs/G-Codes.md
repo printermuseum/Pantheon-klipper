@@ -1666,6 +1666,18 @@ the config. `REF_TEMP` manually overrides the reference temperature typically
 set during homing (for use in e.g. non-standard homing routines) - will be reset
 automatically upon homing.
 
+### [secondary_z_thermal_adjust]
+
+The following commands are available when the
+[secondary_z_thermal_adjust config section](Config_Reference.md#secondary_z_thermal_adjust)
+is enabled.
+
+#### SET_SECONDARY_Z_THERMAL_ADJUST
+`SET_SECONDARY_Z_THERMAL_ADJUST [ENABLE=<0:1>] [TEMP_COEFF=<value>] [REF_TEMP=<value>]`:
+Identical in behavior to [SET_Z_THERMAL_ADJUST](#set_z_thermal_adjust) but
+operates on the secondary instance only. The two instances are fully
+independent.
+
 ### [z_tilt]
 
 The following commands are available when the

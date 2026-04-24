@@ -12,6 +12,9 @@ import threading
 KELVIN_TO_CELSIUS = -273.15
 
 class ZThermalAdjuster:
+    cmd_name = 'SET_Z_THERMAL_ADJUST'
+    stats_name = 'z_thermal_adjust'
+
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
@@ -55,7 +58,7 @@ class ZThermalAdjuster:
         self.next_transform = None
 
         # Register gcode commands
-        self.gcode.register_command('SET_Z_THERMAL_ADJUST',
+        self.gcode.register_command(self.cmd_name,
                                     self.cmd_SET_Z_THERMAL_ADJUST,
                                     desc=self.cmd_SET_Z_THERMAL_ADJUST_help)
 
@@ -148,7 +151,7 @@ class ZThermalAdjuster:
         return self.smoothed_temp, 0.
 
     def stats(self, eventtime):
-        return False, '%s: temp=%.1f' % ("z_thermal_adjust", self.smoothed_temp)
+        return False, '%s: temp=%.1f' % (self.stats_name, self.smoothed_temp)
 
     def cmd_SET_Z_THERMAL_ADJUST(self, gcmd):
         enable = gcmd.get_int('ENABLE', None, minval=0, maxval=1)
