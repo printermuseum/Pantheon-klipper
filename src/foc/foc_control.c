@@ -10,7 +10,6 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include <stdint.h>
-#include <math.h>       // roundf, floorf
 #include "autoconf.h"   // CONFIG_FOC_PWM_FREQ
 #include "trsync.h"     // trsync_do_trigger
 #include "foc.h"        // shared state, cordic_sincos, HAL/sensor prototypes
@@ -32,10 +31,25 @@ static inline float foc_clamp(float v, float lo, float hi)
     return v;
 }
 
-// Wrap angle to [0, 2π).  floorf → VRINTM.F32 on Cortex-M4 FPU.
+// libm-free floor: (int32_t) truncates toward zero (VCVT.S32.F32); subtract 1
+// if the cast overshot (i.e., truncated upward for negative non-integers).
+static inline float foc_floorf(float x)
+{
+    int32_t i = (int32_t)x;
+    float fi = (float)i;
+    return fi - (float)(fi > x);
+}
+
+// libm-free round: bias by ±0.5 then truncate toward zero.
+static inline float foc_roundf(float x)
+{
+    return (float)(int32_t)(x + (x >= 0.0f ? 0.5f : -0.5f));
+}
+
+// Wrap angle to [0, 2π).
 static inline float normalize_angle(float a)
 {
-    return a - FOC_2PI * floorf(a * INV_2PI);
+    return a - FOC_2PI * foc_floorf(a * INV_2PI);
 }
 
 // ---------------------------------------------------------------------------
@@ -178,8 +192,8 @@ foc_control_step(void)
                      * (FOC_2PI / (float)foc_steps_per_rev);
 
     float pos_error  = target_pos - angle_mech;
-    // Wrap to ±π.  roundf → VRINTA.F32 on Cortex-M4 FPU — single instruction.
-    pos_error -= FOC_2PI * roundf(pos_error * INV_2PI);
+    // Wrap to ±π using libm-free round.
+    pos_error -= FOC_2PI * foc_roundf(pos_error * INV_2PI);
 
     float iq_setpoint = foc_clamp(foc_kp_pos * pos_error,
                                   -foc_max_current, foc_max_current);
