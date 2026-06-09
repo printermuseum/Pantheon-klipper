@@ -1,0 +1,298 @@
+// FOC hardware abstraction layer for STM32G4 / STSPIN32G4
+//
+// Handles: CORDIC init, TIM1 center-aligned 3-phase complementary PWM,
+// OPAMP1+OPAMP3 PGA gain-16 current sense, ADC1+ADC2 dual injected simultaneous
+// (triggered by TIM1 Update TRGO at valley/peak), TIM1 Update ISR.
+//
+// Pin assignments for ARDUINO_GENERIC_G431VBTX (STSPIN32G4 SiP):
+//   PE9  = TIM1_CH1  (U high-side, AF2)  PE8  = TIM1_CH1N (U low-side, AF2)
+//   PE11 = TIM1_CH2  (V high-side, AF2)  PE10 = TIM1_CH2N (V low-side, AF2)
+//   PE13 = TIM1_CH3  (W high-side, AF2)  PE12 = TIM1_CH3N (W low-side, AF2)
+//   OPAMP1 VP = PA1 (VINP0)  → ADC1 injected channel 13 (OPAMP1 internal output)
+//   OPAMP3 VP = PB0 (VINP0)  → ADC2 injected channel 18 (OPAMP3 internal output)
+//
+// Shunt and gain constants — adjust for actual board:
+//   R_SHUNT = 0.01 Ω, OPAMP_GAIN = 16, VREF = 3.3 V, ADC 12-bit unsigned
+//
+// Copyright (C) 2026  Pantheon Design
+// This file may be distributed under the terms of the GNU GPLv3 license.
+
+#include "autoconf.h"           // CONFIG_CLOCK_FREQ, CONFIG_FOC_PWM_FREQ
+#include "board/armcm_boot.h"   // armcm_enable_irq
+#include "board/irq.h"          // irq_disable / irq_enable
+#include "board/misc.h"         // timer_read_time (not used in ISR, only for startup)
+#include "sched.h"              // DECL_INIT
+#include "stm32/internal.h"     // gpio_peripheral, enable_pclock, GPIO(), GPIO_FUNCTION()
+#include "foc.h"                // foc_control_step, CORDIC CSR already configured in foc_hal_init
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+// TIM1 auto-reload: center-aligned → half period counts up then down.
+// PWM period = 2 × ARR / f_TIM.  Solve: ARR = f_TIM / (2 × f_PWM) - 1.
+#define TIM1_ARR   (CONFIG_CLOCK_FREQ / (2 * CONFIG_FOC_PWM_FREQ) - 1)
+
+// Dead-time: DTG[7:0] ticks of TIM1 clock (170 MHz → 5.88 ns/tick).
+// 17 ticks ≈ 100 ns.
+#define TIM1_DTG   17u
+
+// Current sensing scale factor:  I [A] = adc_count × I_SCALE
+// With R_shunt = 0.01 Ω, OPAMP gain = 16, Vref = 3.3 V, 12-bit ADC:
+//   I_SCALE = 3.3 / (16 × 0.01 × 4096) ≈ 0.000503 A/count
+#define R_SHUNT    0.01f
+#define OPAMP_GAIN 16.0f
+#define VREF       3.3f
+#define ADC_FULL   4096.0f
+#define I_SCALE    (VREF / (OPAMP_GAIN * R_SHUNT * ADC_FULL))
+
+// ADC internal channel numbers (verify against RM0440 Table 24 for G431):
+//   OPAMP1 output → ADC1 channel 13
+//   OPAMP3 output → ADC2 channel 18
+#define ADC1_OPAMP1_CH  13u
+#define ADC2_OPAMP3_CH  18u
+
+// JEXTSEL value for TIM1_TRGO on ADC1 injected group (RM0440 Table 165):
+// binary 01011 = decimal 11
+#define ADC_JEXTSEL_TIM1_TRGO  11u
+
+// ---------------------------------------------------------------------------
+// Short delay (~20 µs) used in ADC startup — no scheduler, so use CPU cycles.
+// ---------------------------------------------------------------------------
+static void delay_us(uint32_t us)
+{
+    // At 170 MHz, 1 µs ≈ 170 cycles.  Each loop iteration is ~3 cycles.
+    volatile uint32_t n = us * (CONFIG_CLOCK_FREQ / 3000000u);
+    while (n--)
+        ;
+}
+
+// ---------------------------------------------------------------------------
+// CORDIC init
+// ---------------------------------------------------------------------------
+static void cordic_init(void)
+{
+    // Enable CORDIC AHB1 clock (bit 3 of AHB1ENR).
+    enable_pclock((uint32_t)CORDIC);
+
+    // Configure for COSINE function (FUNC=0), 6-iteration precision (Q1.31
+    // result accurate to ~20 bits), 2 results (cos then sin from one write),
+    // 1 argument, 32-bit I/O, scale=0.
+    CORDIC->CSR = (0u  << CORDIC_CSR_FUNC_Pos)      // COSINE
+                | (6u  << CORDIC_CSR_PRECISION_Pos)  // 6 iterations
+                | CORDIC_CSR_NRES                    // 2 results per computation
+                | 0u;                                // NARGS=0 (1 arg), 32-bit, scale=0
+}
+
+// ---------------------------------------------------------------------------
+// TIM1 6-channel center-aligned complementary PWM
+// ---------------------------------------------------------------------------
+static void tim1_pwm_init(void)
+{
+    // Enable TIM1 APB2 clock and reset peripheral.
+    enable_pclock((uint32_t)TIM1);
+
+    // Configure GPIO pins as TIM1 alternate function (AF2 on Port E for G431).
+    // High-side outputs:
+    gpio_peripheral(GPIO('E', 9),  GPIO_FUNCTION(2), 0);  // CH1  (U-high)
+    gpio_peripheral(GPIO('E', 11), GPIO_FUNCTION(2), 0);  // CH2  (V-high)
+    gpio_peripheral(GPIO('E', 13), GPIO_FUNCTION(2), 0);  // CH3  (W-high)
+    // Low-side complementary outputs:
+    gpio_peripheral(GPIO('E', 8),  GPIO_FUNCTION(2), 0);  // CH1N (U-low)
+    gpio_peripheral(GPIO('E', 10), GPIO_FUNCTION(2), 0);  // CH2N (V-low)
+    gpio_peripheral(GPIO('E', 12), GPIO_FUNCTION(2), 0);  // CH3N (W-low)
+
+    // CR1: center-aligned mode 3 (updates at both valley and peak), auto-reload
+    // preload.  URS=1 so only counter overflow/underflow generates UIF (not
+    // slave or software).
+    TIM1->CR1 = TIM_CR1_CMS_0 | TIM_CR1_CMS_1   // center-aligned mode 3
+              | TIM_CR1_ARPE                       // ARR preload
+              | TIM_CR1_URS;                       // update request source: OVF/UDF only
+
+    // CR2: TRGO = Update event (fires at every Update, i.e. at counter 0 and ARR).
+    TIM1->CR2 = TIM_CR2_MMS_1;  // MMS = 010 = Update event
+
+    // CCMR1: CH1 and CH2 → PWM mode 1, preload enabled.
+    TIM1->CCMR1 = (TIM_CCMR1_OC1M_2 | TIM_CCMR1_OC1M_1 | TIM_CCMR1_OC1PE)
+                | (TIM_CCMR1_OC2M_2 | TIM_CCMR1_OC2M_1 | TIM_CCMR1_OC2PE);
+    // CCMR2: CH3 → PWM mode 1, preload enabled.
+    TIM1->CCMR2 = (TIM_CCMR2_OC3M_2 | TIM_CCMR2_OC3M_1 | TIM_CCMR2_OC3PE);
+
+    // CCER: enable all three high-side and three complementary low-side channels,
+    // non-inverted polarity (CC1P=0, CC1NP=0, etc.).
+    TIM1->CCER = TIM_CCER_CC1E  | TIM_CCER_CC1NE
+               | TIM_CCER_CC2E  | TIM_CCER_CC2NE
+               | TIM_CCER_CC3E  | TIM_CCER_CC3NE;
+
+    // ARR: sets the PWM period (updated at next update event via preload).
+    TIM1->ARR  = TIM1_ARR;
+
+    // CCRx: start at zero (high-side off, low-side on = zero voltage output).
+    TIM1->CCR1 = 0;
+    TIM1->CCR2 = 0;
+    TIM1->CCR3 = 0;
+
+    // BDTR: dead-time insertion, off-state control, Main Output Enable.
+    // MOE=1 enables PWM outputs.  OSSR/OSSI ensure low-side clamps to safe
+    // state when MOE is not set.
+    TIM1->BDTR = TIM_BDTR_MOE | TIM_BDTR_OSSR | TIM_BDTR_OSSI
+               | (TIM1_DTG & 0xFFu);  // DTG[7:0]
+
+    // Update event to latch preloaded ARR/CCRx values and reset counter.
+    TIM1->EGR = TIM_EGR_UG;
+    TIM1->SR  = 0;  // Clear UIF generated by the software update above.
+
+    // Register TIM1 Update IRQ at priority 1 (higher than Klipper scheduler
+    // which runs at priority 2 on TIM2).
+    armcm_enable_irq(TIM1_UP_TIM16_IRQHandler, TIM1_UP_TIM16_IRQn, 1);
+
+    // Start the timer — PWM outputs are now active.
+    TIM1->CR1 |= TIM_CR1_CEN;
+}
+
+// ---------------------------------------------------------------------------
+// OPAMP1 + OPAMP3 — PGA mode, gain 16, internal output to ADC
+//
+// OPAMP1: VP = PA1 (VINP0, VPSEL=00), VM = PGA ladder (VMSEL=10b = VMSEL_1),
+//         output routed internally to ADC1 channel 13.
+// OPAMP3: VP = PB0 (VINP0, VPSEL=00), VM = PGA ladder (VMSEL=10b = VMSEL_1),
+//         output routed internally to ADC2 channel 18.
+//
+// The OPAMP peripheral in G431 shares the SYSCFG/OPAMP APB2 region.  There is
+// no separate OPAMPEN bit in G431 RCC_APB2ENR; enabling SYSCFG clock suffices.
+// ---------------------------------------------------------------------------
+static void opamp_init(void)
+{
+    // SYSCFG is at APB2PERIPH_BASE+0x0000 → enable_pclock correctly sets
+    // bit 0 of APB2ENR (SYSCFGEN), which gates the OPAMP in G431.
+    enable_pclock((uint32_t)SYSCFG);
+
+    // OPAMP1: VPSEL=00 (PA1/VINP0), VMSEL=10b (PGA), PGGAIN=3 (×16),
+    // OPAMPINTEN=1 (internal output to ADC), then enable.
+    OPAMP1->CSR = OPAMP_CSR_OPAMPxEN
+                | (0u << OPAMP_CSR_VPSEL_Pos)       // VPSEL = 00 = VINP0 = PA1
+                | OPAMP_CSR_VMSEL_1                  // VMSEL = 10 = PGA mode
+                | (3u << OPAMP_CSR_PGGAIN_Pos)       // PGGAIN = 3 → gain 16
+                | OPAMP_CSR_OPAMPINTEN;              // internal output to ADC
+
+    // OPAMP3: VPSEL=00 (PB0/VINP0), same PGA setup.
+    OPAMP3->CSR = OPAMP_CSR_OPAMPxEN
+                | (0u << OPAMP_CSR_VPSEL_Pos)
+                | OPAMP_CSR_VMSEL_1
+                | (3u << OPAMP_CSR_PGGAIN_Pos)
+                | OPAMP_CSR_OPAMPINTEN;
+}
+
+// ---------------------------------------------------------------------------
+// ADC1 + ADC2 — dual injected simultaneous, triggered by TIM1 TRGO
+// ---------------------------------------------------------------------------
+
+// Common ADC calibration + enable sequence.
+static void adc_enable_one(ADC_TypeDef *adc)
+{
+    // Exit deep power-down mode, enable internal voltage regulator.
+    adc->CR &= ~ADC_CR_DEEPPWD;
+    adc->CR |= ADC_CR_ADVREGEN;
+    delay_us(20);  // tADCVREG_STUP ≥ 20 µs
+
+    // Start single-ended calibration.
+    adc->CR |= ADC_CR_ADCAL;
+    while (adc->CR & ADC_CR_ADCAL)
+        ;
+
+    // Enable ADC and wait for it to become ready.
+    adc->ISR = ADC_ISR_ADRDY;
+    adc->CR |= ADC_CR_ADEN;
+    while (!(adc->ISR & ADC_ISR_ADRDY))
+        ;
+}
+
+static void adc_init(void)
+{
+    // Enable shared AHB2 ADC12 clock and reset both ADCs.
+    enable_pclock((uint32_t)ADC12_COMMON);
+
+    // ADC common config: injected simultaneous mode (DUAL=5=0b00101),
+    // synchronous clock mode / 4 (CKMODE=11 → ADC clock = 170 MHz / 4 ≈ 42.5 MHz).
+    ADC12_COMMON->CCR = (ADC_CCR_DUAL_2 | ADC_CCR_DUAL_0)  // DUAL=5: inj. simultaneous
+                      | (3u << ADC_CCR_CKMODE_Pos);         // CKMODE=11: AHBclk/4
+
+    // Calibrate and enable each ADC.
+    adc_enable_one(ADC1);
+    adc_enable_one(ADC2);
+
+    // Configure sampling time for the injected channels.
+    // Channel 13 is in SMPR2 (channels 10-18); SMP13 at bits [11:9].
+    // Channel 18 likewise in SMPR2; SMP18 at bits [26:24].
+    // Using 47.5-cycle sampling time (SMP code = 4) for OPAMP outputs.
+    ADC1->SMPR2 |= (4u << ADC_SMPR2_SMP13_Pos);
+    ADC2->SMPR2 |= (4u << ADC_SMPR2_SMP18_Pos);
+
+    // ADC1 (master): injected sequence with external trigger from TIM1 TRGO.
+    // JL=0 (1 conversion), JEXTSEL=11 (TIM1_TRGO), JEXTEN=01 (rising edge),
+    // JSQ1 = OPAMP1 output channel.
+    ADC1->JSQR = (0u  << ADC_JSQR_JL_Pos)
+               | (ADC_JEXTSEL_TIM1_TRGO << ADC_JSQR_JEXTSEL_Pos)
+               | ADC_JSQR_JEXTEN_0                               // rising edge trigger
+               | (ADC1_OPAMP1_CH << ADC_JSQR_JSQ1_Pos);
+
+    // ADC2 (slave): injected channel only — no external trigger (follows ADC1).
+    ADC2->JSQR = (0u  << ADC_JSQR_JL_Pos)
+               | (ADC2_OPAMP3_CH << ADC_JSQR_JSQ1_Pos);
+}
+
+// ---------------------------------------------------------------------------
+// Public HAL interface
+// ---------------------------------------------------------------------------
+
+// Set three-phase normalized duty cycles [0, 1].
+// CCRx = duty × ARR, clamped to [0, ARR].
+void
+foc_set_duty(float ua, float ub, float uc)
+{
+    uint32_t a = (uint32_t)(ua * (float)TIM1_ARR);
+    uint32_t b = (uint32_t)(ub * (float)TIM1_ARR);
+    uint32_t c = (uint32_t)(uc * (float)TIM1_ARR);
+    if (a > TIM1_ARR) a = TIM1_ARR;
+    if (b > TIM1_ARR) b = TIM1_ARR;
+    if (c > TIM1_ARR) c = TIM1_ARR;
+    // Write to shadow registers; values load at next update event.
+    TIM1->CCR1 = a;
+    TIM1->CCR2 = b;
+    TIM1->CCR3 = c;
+}
+
+// Read phase currents in amperes from the last injected conversion.
+// Phase W is reconstructed by Kirchhoff's current law: iw = -(ia + ib).
+void
+foc_read_currents(float *ia, float *ib)
+{
+    *ia = (float)(ADC1->JDR1 & 0xFFF) * I_SCALE;
+    *ib = (float)(ADC2->JDR1 & 0xFFF) * I_SCALE;
+}
+
+// ---------------------------------------------------------------------------
+// TIM1 Update ISR — clears UIF then calls FOC control step.
+// Runs at priority 1, every timer update (twice per PWM period in
+// center-aligned mode 3, i.e. at both counter 0 and counter ARR).
+// ---------------------------------------------------------------------------
+void __attribute__((interrupt))
+TIM1_UP_TIM16_IRQHandler(void)
+{
+    // Clear the UIF flag immediately to re-arm the interrupt.
+    TIM1->SR = ~TIM_SR_UIF;
+    foc_control_step();
+}
+
+// ---------------------------------------------------------------------------
+// DECL_INIT — called once at firmware startup before the scheduler runs.
+// ---------------------------------------------------------------------------
+void
+foc_hal_init(void)
+{
+    cordic_init();
+    tim1_pwm_init();
+    opamp_init();
+    adc_init();
+}
+DECL_INIT(foc_hal_init);

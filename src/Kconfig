@@ -185,6 +185,42 @@ config NEED_SOS_FILTER
     bool
     depends on WANT_LOAD_CELL_PROBE
     default y
+
+config FOC_STEPPER
+    bool "FOC servo stepper (STSPIN32G4 on STM32G4)"
+    depends on MACH_STM32G4
+    select WANT_SPI
+    select WANT_I2C
+
+config FOC_STSPIN_VCC_EN
+    bool "Enable STSPIN32G4 internal VCC regulator"
+    depends on FOC_STEPPER
+    default y
+
+config FOC_STSPIN_BUCK_EN
+    bool "Enable STSPIN32G4 internal buck converter"
+    depends on FOC_STEPPER
+    default y
+
+config FOC_PWM_FREQ
+    int "FOC PWM frequency in Hz"
+    depends on FOC_STEPPER
+    default 25000
+    range 20000 40000
+
+choice
+    prompt "FOC position sensor type"
+    depends on FOC_STEPPER
+    default FOC_SENSOR_MT6835
+
+config FOC_SENSOR_MT6835
+    bool "MT6835 SPI magnetic encoder"
+
+config FOC_SENSOR_ABZ
+    bool "ABZ quadrature encoder (timer-based)"
+
+endchoice
+
 menu "Optional features (to reduce code size)"
     depends on HAVE_LIMITED_CODE_SIZE
 config WANT_ADC
