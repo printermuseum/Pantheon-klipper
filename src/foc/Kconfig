@@ -116,15 +116,6 @@ config FOC_CSENSE_VREF_MV
       ADC reference voltage in millivolts.  Typically 3300 for a 3.3 V MCU
       supply.  Adjust only if a separate precision voltage reference is used.
 
-config FOC_CSENSE_OFFSET_COUNTS
-    int "Current sense ADC zero-current offset (counts)"
-    depends on FOC_STEPPER
-    default 0
-    range 0 4095
-    help
-      ADC count corresponding to zero current.
-      0   — unipolar amplifier referenced to GND.
-      2048 — bidirectional amplifier with Vref/2 bias (half-scale = zero current).
 
 # ── Position sensor ───────────────────────────────────────────────────────
 

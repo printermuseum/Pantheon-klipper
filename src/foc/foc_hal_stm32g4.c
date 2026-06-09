@@ -85,6 +85,30 @@
 #define ADC_JEXTSEL_TIM1_TRGO  11u
 
 // ---------------------------------------------------------------------------
+// Runtime zero-current offset calibration
+//
+// Before any duty cycles are applied (phases unenergized), the host sends
+// foc_calibrate_current_sense.  The command handler arms the accumulator;
+// the ISR collects CSENSE_CAL_SAMPLES readings and stores the per-channel
+// average as the offset.  foc_read_currents() subtracts it before scaling.
+//
+// cal_remaining is volatile because it is written by the command handler
+// (main-loop context) and polled/decremented by the ISR; the compiler must
+// not cache it.  cal_sum_* are volatile for the same cross-context reason.
+// ---------------------------------------------------------------------------
+#define CSENSE_CAL_SAMPLES  64u
+
+static volatile uint32_t cal_remaining = 0;
+static volatile int32_t  cal_sum_a     = 0;
+static volatile int32_t  cal_sum_b     = 0;
+
+// Offsets are written by the ISR (after calibration) and read by the ISR
+// (via foc_read_currents).  Both accesses are interrupt context so no
+// volatile is required; initialise to 0 (no bias assumed before first cal).
+static int32_t csense_offset_a = 0;
+static int32_t csense_offset_b = 0;
+
+// ---------------------------------------------------------------------------
 // Short delay (~20 µs) used in ADC startup — no scheduler, so use CPU cycles.
 // ---------------------------------------------------------------------------
 static void delay_us(uint32_t us)
@@ -302,28 +326,62 @@ foc_set_duty(float ua, float ub, float uc)
 }
 
 // Read phase currents in amperes from the last injected conversion.
-// Subtracts CONFIG_FOC_CSENSE_OFFSET_COUNTS before scaling: set to 0 for
-// unipolar CSAs (ground-referenced) or 2048 for bidirectional sensing with
-// a Vref/2 bias.  Phase W is reconstructed: iw = -(ia + ib).
+// Subtracts the runtime-calibrated zero-current offset before scaling.
+// Phase W is reconstructed by KCL: iw = -(ia + ib).
 void
 foc_read_currents(float *ia, float *ib)
 {
     int32_t raw_a = (int32_t)(ADC1->JDR1 & 0xFFFu);
     int32_t raw_b = (int32_t)(ADC2->JDR1 & 0xFFFu);
-    *ia = (float)(raw_a - CONFIG_FOC_CSENSE_OFFSET_COUNTS) * I_SCALE;
-    *ib = (float)(raw_b - CONFIG_FOC_CSENSE_OFFSET_COUNTS) * I_SCALE;
+    *ia = (float)(raw_a - csense_offset_a) * I_SCALE;
+    *ib = (float)(raw_b - csense_offset_b) * I_SCALE;
 }
 
 // ---------------------------------------------------------------------------
-// TIM1 Update ISR — clears UIF then calls FOC control step.
-// Runs at priority 1, every timer update (twice per PWM period in
-// center-aligned mode 3, i.e. at both counter 0 and counter ARR).
+// MCU command: foc_calibrate_current_sense oid=%c
+//
+// Arms the ISR accumulator (CSENSE_CAL_SAMPLES readings), then spin-waits
+// for it to finish (~1.3 ms at 50 kHz ISR rate).  Must be called with phases
+// unenergized (before any homing move or duty-cycle command).
+//
+// The oid argument is required for Klipper protocol consistency but is not
+// used — calibration applies to the single ADC/phase-current chain on this MCU.
+// ---------------------------------------------------------------------------
+void
+command_foc_calibrate_current_sense(uint32_t *args)
+{
+    (void)args[0];   // oid unused
+    cal_sum_a    = 0;
+    cal_sum_b    = 0;
+    cal_remaining = CSENSE_CAL_SAMPLES;   // ISR starts accumulating
+    while (cal_remaining > 0)             // spin until ISR completes
+        ;
+}
+DECL_COMMAND(command_foc_calibrate_current_sense,
+             "foc_calibrate_current_sense oid=%c");
+
+// ---------------------------------------------------------------------------
+// TIM1 Update ISR — clears UIF, services calibration accumulator, then runs
+// the FOC control step.  Runs at priority 1, twice per PWM period.
 // ---------------------------------------------------------------------------
 void __attribute__((interrupt))
 TIM1_UP_TIM16_IRQHandler(void)
 {
-    // Clear the UIF flag immediately to re-arm the interrupt.
     TIM1->SR = ~TIM_SR_UIF;
+
+    // If a calibration pass is in progress, accumulate ADC readings and skip
+    // the control loop (phases remain unenergized at CCR=0 during cal).
+    if (cal_remaining > 0) {
+        cal_sum_a += (int32_t)(ADC1->JDR1 & 0xFFFu);
+        cal_sum_b += (int32_t)(ADC2->JDR1 & 0xFFFu);
+        if (--cal_remaining == 0) {
+            // Divide by CSENSE_CAL_SAMPLES (power of two → arithmetic shift).
+            csense_offset_a = cal_sum_a >> 6;
+            csense_offset_b = cal_sum_b >> 6;
+        }
+        return;
+    }
+
     foc_control_step();
 }
 

@@ -353,14 +353,13 @@ speed and switching losses.  8 V is a safe default for most MOSFET gates.
 | `FOC_CSENSE_EXTERNAL` | **yes** | External CSA outputs on PC1 (ADC1_IN7, phase U) and PC2 (ADC2_IN8, phase V). Used by EVLSERVO1. |
 | `FOC_CSENSE_OPAMP_PGA` | — | Internal STM32G4 OPAMP1+OPAMP3 in PGA mode, internal ADC routing. Used by EVLSPIN32G4-ACT. |
 
-#### Conversion parameters
+#### Conversion parameters (compile time)
 
 | Option | Applies to | Default | Description |
 |---|---|---|---|
 | `FOC_CSENSE_SHUNT_MOHM` | both | `10` | Phase shunt resistance in milliohms |
 | `FOC_CSENSE_GAIN_X10` | external only | `200` | Amplifier gain × 10 (e.g. 200 = ×20 for INA240A1, 500 = ×50 for INA240A2) |
 | `FOC_CSENSE_VREF_MV` | both | `3300` | ADC reference voltage in millivolts |
-| `FOC_CSENSE_OFFSET_COUNTS` | both | `0` | ADC count at zero current. Set to `2048` for Vref/2-biased bidirectional sensing |
 
 The firmware computes `I_SCALE` at compile time from these values:
 
@@ -375,8 +374,20 @@ I_SCALE = VREF_MV / (PGA_GAIN × SHUNT_MOHM × 4096)
 **Example — EVLSERVO1 defaults** (Vref=3.3 V, gain=20, shunt=10 mΩ):
 ```
 I_SCALE = 33000 / (200 × 10 × 4096) ≈ 4.03 mA / count
-Peak measurable current = 4.03 mA × 2047 ≈ ±8.2 A  (with offset=2048)
 ```
+
+#### Zero-current offset (runtime, automatic)
+
+The zero-current ADC offset is measured
+automatically at two points:
+
+1. At Klipper connect time
+2. Before every homing move
+
+Total calibration time ≈ 1.3 ms at 24kHz
+
+This works correctly for both unipolar (GND-referenced) and bipolar
+(Vref/2-biased) amplifiers with no user configuration.
 
 ---
 

@@ -165,6 +165,7 @@ class FocStepper:
         # MCU command handles (populated in _build_config after protocol
         # negotiation).
         self._set_params_cmd = None
+        self._calibrate_cmd  = None
 
         self._mcu.register_config_callback(self._build_config)
 
@@ -176,6 +177,8 @@ class FocStepper:
                                 self._sl_endstop)
 
         self.printer.register_event_handler('klippy:connect', self._connect)
+        self.printer.register_event_handler('homing:home_rails_begin',
+                                            self._on_home_rails_begin)
 
     def _build_config(self):
         # steps_per_rev from rail: microsteps × full_steps_per_rotation.
@@ -217,8 +220,16 @@ class FocStepper:
             'set_foc_motor_params oid=%c'
             ' kp_d=%u ki_d=%u kp_q=%u ki_q=%u kp_pos=%u vbus=%u max_current=%u',
             cq=cq)
+        self._calibrate_cmd = self._mcu.lookup_command(
+            'foc_calibrate_current_sense oid=%c', cq=cq)
 
     def _connect(self):
+        # Calibrate zero-current ADC offset before sending any motor parameters.
+        # At klippy:connect time the phases are unenergized; the firmware
+        # samples CSENSE_CAL_SAMPLES ADC readings (~1.3 ms) and stores the
+        # per-channel average as the runtime offset.
+        if self._calibrate_cmd is not None:
+            self._calibrate_cmd.send([self._oid])
         # Transmit motor parameters to the MCU after connection.
         if self._set_params_cmd is not None:
             self._set_params_cmd.send([
@@ -231,6 +242,18 @@ class FocStepper:
                 _f2u(self.vbus),
                 _f2u(self.max_current),
             ])
+
+    def _on_home_rails_begin(self, homing, rails):
+        # Re-calibrate zero-current offsets at the start of every homing move.
+        # homing:home_rails_begin fires after toolhead.flush_step_generation()
+        # and before any homing moves are queued, so the phases are still
+        # unenergized and the measurement is valid.
+        if self.rail not in rails or self._calibrate_cmd is None:
+            return
+        toolhead = self.printer.lookup_object('toolhead')
+        print_time = toolhead.get_last_move_time()
+        clock = self._mcu.print_time_to_clock(print_time)
+        self._calibrate_cmd.send([self._oid], reqclock=clock)
 
     def get_rail(self):
         return self.rail
