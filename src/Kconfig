@@ -193,14 +193,33 @@ config FOC_STEPPER
     select WANT_I2C
 
 config FOC_STSPIN_VCC_EN
-    bool "Enable STSPIN32G4 internal VCC regulator"
+    bool "Enable STSPIN32G4 internal 3.3V linear regulator (REG3V3)"
     depends on FOC_STEPPER
     default y
 
 config FOC_STSPIN_BUCK_EN
-    bool "Enable STSPIN32G4 internal buck converter"
+    bool "Enable STSPIN32G4 internal VCC buck regulator"
     depends on FOC_STEPPER
     default y
+
+choice
+    prompt "STSPIN32G4 VCC buck output voltage"
+    depends on FOC_STEPPER && FOC_STSPIN_BUCK_EN
+    default FOC_STSPIN_VCC_8V
+
+config FOC_STSPIN_VCC_8V
+    bool "8 V (default)"
+
+config FOC_STSPIN_VCC_10V
+    bool "10 V"
+
+config FOC_STSPIN_VCC_12V
+    bool "12 V"
+
+config FOC_STSPIN_VCC_15V
+    bool "15 V"
+
+endchoice
 
 config FOC_PWM_FREQ
     int "FOC PWM frequency in Hz"

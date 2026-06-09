@@ -49,9 +49,11 @@
 #define REG_RESET   0x0C
 #define REG_STATUS  0x80
 
-// POWMNG bits
-#define POWMNG_STBY_REG_EN  (1u << 4)  // enable internal VCC standby regulator
-#define POWMNG_VCC_DIS      (1u << 5)  // disable external VCC (use internal)
+// POWMNG register bits
+#define POWMNG_VCC_VAL_MSK  0x03u       // bits 1:0 — VCC buck output voltage
+#define POWMNG_STBY_REG_EN  (1u << 4)  // bit 4 — enable standby linear regulator
+#define POWMNG_VCC_DIS      (1u << 5)  // bit 5 — disable VCC buck regulator
+#define POWMNG_REG3V3_DIS   (1u << 6)  // bit 6 — disable internal 3.3V linear regulator
 
 // STATUS bits
 #define STATUS_FAULT_MASK   0x07        // bits 0-2: uvlo, thsd, vds_p
@@ -96,11 +98,19 @@ stspin32g4_startup(void)
 
     // Configure power management.
     uint8_t powmng = 0;
-#if CONFIG_FOC_STSPIN_VCC_EN
-    powmng |= POWMNG_STBY_REG_EN;  // enable internal VCC standby regulator
+#if !CONFIG_FOC_STSPIN_VCC_EN
+    powmng |= POWMNG_REG3V3_DIS;   // disable internal 3.3V linear regulator
 #endif
 #if !CONFIG_FOC_STSPIN_BUCK_EN
-    powmng |= POWMNG_VCC_DIS;      // disable internal buck (use external VCC)
+    powmng |= POWMNG_VCC_DIS;      // disable VCC buck regulator
+#endif
+    // VCC buck output voltage (bits 1:0); default 0x00 = 8V
+#if CONFIG_FOC_STSPIN_VCC_10V
+    powmng |= 0x01u;
+#elif CONFIG_FOC_STSPIN_VCC_12V
+    powmng |= 0x02u;
+#elif CONFIG_FOC_STSPIN_VCC_15V
+    powmng |= 0x03u;
 #endif
     stspin_write(REG_POWMNG, powmng);
 
