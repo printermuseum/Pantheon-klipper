@@ -1,0 +1,189 @@
+# Kconfig for FOC servo stepper module (src/foc/)
+#
+# Copyright (C) 2026  Pantheon Design
+# This file may be distributed under the terms of the GNU GPLv3 license.
+
+config FOC_STEPPER
+    bool "FOC servo stepper (STSPIN32G4 on STM32G4)"
+    depends on MACH_STM32G4
+    select WANT_SPI
+    select WANT_I2C
+
+# ── STSPIN32G4 gate driver power management ───────────────────────────────
+
+config FOC_STSPIN_VCC_EN
+    bool "Enable STSPIN32G4 internal 3.3V linear regulator (REG3V3)"
+    depends on FOC_STEPPER
+    default y
+
+config FOC_STSPIN_BUCK_EN
+    bool "Enable STSPIN32G4 internal VCC buck regulator"
+    depends on FOC_STEPPER
+    default y
+
+choice
+    prompt "STSPIN32G4 VCC buck output voltage"
+    depends on FOC_STEPPER && FOC_STSPIN_BUCK_EN
+    default FOC_STSPIN_VCC_8V
+
+config FOC_STSPIN_VCC_8V
+    bool "8 V (default)"
+config FOC_STSPIN_VCC_10V
+    bool "10 V"
+config FOC_STSPIN_VCC_12V
+    bool "12 V"
+config FOC_STSPIN_VCC_15V
+    bool "15 V"
+
+endchoice
+
+# ── PWM / control loop rate ───────────────────────────────────────────────
+
+config FOC_PWM_FREQ
+    int "FOC PWM frequency in Hz"
+    depends on FOC_STEPPER
+    default 25000
+    range 20000 40000
+
+# ── Phase current sensing ─────────────────────────────────────────────────
+
+choice
+    prompt "Phase current sense topology"
+    depends on FOC_STEPPER
+    default FOC_CSENSE_EXTERNAL
+
+config FOC_CSENSE_EXTERNAL
+    bool "External current sense amplifier (direct ADC input)"
+    help
+      Phase current signals come from an external amplifier (e.g. INA240)
+      with outputs connected directly to ADC input pins.  ADC1_IN7 (PC1)
+      reads phase U and ADC2_IN8 (PC2) reads phase V; phase W is
+      reconstructed by KCL.  This is the default topology for EVLSERVO1.
+
+config FOC_CSENSE_OPAMP_PGA
+    bool "Internal STM32G4 OPAMP in PGA mode"
+    help
+      Uses OPAMP1 (VP=PA1) and OPAMP3 (VP=PB0) in programmable-gain mode
+      with outputs routed internally to ADC1_IN13 / ADC2_IN18.  Suitable
+      for designs like EVLSPIN32G4-ACT where external resistors provide a
+      Vref/2 bias for bidirectional sensing (set FOC_CSENSE_OFFSET_COUNTS=2048).
+
+endchoice
+
+config FOC_CSENSE_SHUNT_MOHM
+    int "Phase current shunt resistance (milliohms)"
+    depends on FOC_STEPPER
+    default 10
+    range 1 1000
+    help
+      Resistance of each phase current shunt resistor in milliohms.
+
+config FOC_CSENSE_GAIN_X10
+    int "External CSA gain × 10 (e.g. 200 = gain 20.0)"
+    depends on FOC_CSENSE_EXTERNAL
+    default 200
+    range 10 6400
+    help
+      Voltage gain of the external current sense amplifier, multiplied by 10.
+      INA240A1 = 200 (×20).  INA240A2 = 500 (×50).
+
+choice
+    prompt "OPAMP PGA gain"
+    depends on FOC_CSENSE_OPAMP_PGA
+    default FOC_OPAMP_GAIN_16
+
+config FOC_OPAMP_GAIN_2
+    bool "×2"
+config FOC_OPAMP_GAIN_4
+    bool "×4"
+config FOC_OPAMP_GAIN_8
+    bool "×8"
+config FOC_OPAMP_GAIN_16
+    bool "×16"
+config FOC_OPAMP_GAIN_32
+    bool "×32"
+config FOC_OPAMP_GAIN_64
+    bool "×64"
+
+endchoice
+
+config FOC_CSENSE_VREF_MV
+    int "ADC reference voltage (millivolts)"
+    depends on FOC_STEPPER
+    default 3300
+    range 1800 3600
+    help
+      ADC reference voltage in millivolts.  Typically 3300 for a 3.3 V MCU
+      supply.  Adjust only if a separate precision voltage reference is used.
+
+config FOC_CSENSE_OFFSET_COUNTS
+    int "Current sense ADC zero-current offset (counts)"
+    depends on FOC_STEPPER
+    default 0
+    range 0 4095
+    help
+      ADC count corresponding to zero current.
+      0   — unipolar amplifier referenced to GND.
+      2048 — bidirectional amplifier with Vref/2 bias (half-scale = zero current).
+
+# ── Position sensor ───────────────────────────────────────────────────────
+
+choice
+    prompt "FOC position sensor type"
+    depends on FOC_STEPPER
+    default FOC_SENSOR_MT6835
+
+config FOC_SENSOR_MT6835
+    bool "MT6835 SPI magnetic encoder"
+config FOC_SENSOR_ABZ
+    bool "ABZ quadrature encoder (timer-based)"
+
+endchoice
+
+choice
+    prompt "MT6835 SPI bus and pins"
+    depends on FOC_SENSOR_MT6835
+    default FOC_MT6835_SPI1_PB3_PB4_PB5_PD2
+
+config FOC_MT6835_SPI1_PB3_PB4_PB5_PD2
+    bool "SPI1 (SCK=PB3, MISO=PB4, MOSI=PB5, CS=PD2)"
+config FOC_MT6835_SPI1_PA5_PA6_PA7_PA4
+    bool "SPI1 (SCK=PA5, MISO=PA6, MOSI=PA7, CS=PA4)"
+config FOC_MT6835_SPI3_PB3_PB4_PB5_PA15
+    bool "SPI3 (SCK=PB3, MISO=PB4, MOSI=PB5, CS=PA15)"
+
+endchoice
+
+choice
+    prompt "ABZ encoder timer and pins"
+    depends on FOC_SENSOR_ABZ
+    default FOC_ABZ_TIM3_PA6_PA7
+
+config FOC_ABZ_TIM3_PA6_PA7
+    bool "TIM3 (A=PA6, B=PA7)"
+config FOC_ABZ_TIM3_PC6_PC7
+    bool "TIM3 (A=PC6, B=PC7)"
+config FOC_ABZ_TIM4_PB6_PB7
+    bool "TIM4 (A=PB6, B=PB7)"
+config FOC_ABZ_TIM4_PD12_PD13
+    bool "TIM4 (A=PD12, B=PD13)"
+
+endchoice
+
+choice
+    prompt "ABZ encoder Z (index) pin"
+    depends on FOC_SENSOR_ABZ
+    default FOC_ABZ_Z_DISABLED
+
+config FOC_ABZ_Z_DISABLED
+    bool "Disabled"
+config FOC_ABZ_Z_PA8
+    bool "PA8 (EXTI8)"
+config FOC_ABZ_Z_PB8
+    bool "PB8 (EXTI8)"
+config FOC_ABZ_Z_PC8
+    bool "PC8 (EXTI8)"
+config FOC_ABZ_Z_PD14
+    bool "PD14 (EXTI14)"
+
+endchoice

@@ -8,11 +8,14 @@
 //   PE9  = TIM1_CH1  (U high-side, AF2)  PE8  = TIM1_CH1N (U low-side, AF2)
 //   PE11 = TIM1_CH2  (V high-side, AF2)  PE10 = TIM1_CH2N (V low-side, AF2)
 //   PE13 = TIM1_CH3  (W high-side, AF2)  PE12 = TIM1_CH3N (W low-side, AF2)
-//   OPAMP1 VP = PA1 (VINP0)  → ADC1 injected channel 13 (OPAMP1 internal output)
-//   OPAMP3 VP = PB0 (VINP0)  → ADC2 injected channel 18 (OPAMP3 internal output)
 //
-// Shunt and gain constants — adjust for actual board:
-//   R_SHUNT = 0.01 Ω, OPAMP_GAIN = 16, VREF = 3.3 V, ADC 12-bit unsigned
+// Current sense topology is selected by Kconfig (FOC_CSENSE_*):
+//   FOC_CSENSE_EXTERNAL (default, EVLSERVO1):
+//     External CSA outputs → ADC1_IN7 (PC1, phase U), ADC2_IN8 (PC2, phase V)
+//   FOC_CSENSE_OPAMP_PGA (EVLSPIN32G4-ACT and similar):
+//     OPAMP1 VP=PA1 → ADC1_IN13 (internal), OPAMP3 VP=PB0 → ADC2_IN18 (internal)
+//
+// Scale constants derived from Kconfig FOC_CSENSE_* values at compile time.
 //
 // Copyright (C) 2026  Pantheon Design
 // This file may be distributed under the terms of the GNU GPLv3 license.
@@ -37,20 +40,45 @@
 // 17 ticks ≈ 100 ns.
 #define TIM1_DTG   17u
 
-// Current sensing scale factor:  I [A] = adc_count × I_SCALE
-// With R_shunt = 0.01 Ω, OPAMP gain = 16, Vref = 3.3 V, 12-bit ADC:
-//   I_SCALE = 3.3 / (16 × 0.01 × 4096) ≈ 0.000503 A/count
-#define R_SHUNT    0.01f
-#define OPAMP_GAIN 16.0f
-#define VREF       3.3f
-#define ADC_FULL   4096.0f
-#define I_SCALE    (VREF / (OPAMP_GAIN * R_SHUNT * ADC_FULL))
+// Current sense scale: I [A] = (count - offset) * I_SCALE
+// I_SCALE = Vref_V / (gain * Rshunt_Ohm * 4096)
+//
+// Kconfig integers use millivolts and milliohms to avoid floats; the formula
+// normalises them:
+//   FOC_CSENSE_EXTERNAL:  I_SCALE = (VREF_MV * 10) / (GAIN_X10 * SHUNT_MOHM * 4096)
+//   FOC_CSENSE_OPAMP_PGA: I_SCALE = VREF_MV / (PGGAIN_FLOAT * SHUNT_MOHM * 4096)
+// Both reduce to I_SCALE = Vref/(gain*Rshunt*4096) with appropriate unit cancellation.
 
-// ADC internal channel numbers (verify against RM0440 Table 24 for G431):
-//   OPAMP1 output → ADC1 channel 13
-//   OPAMP3 output → ADC2 channel 18
-#define ADC1_OPAMP1_CH  13u
-#define ADC2_OPAMP3_CH  18u
+#if CONFIG_FOC_CSENSE_OPAMP_PGA
+#  if   CONFIG_FOC_OPAMP_GAIN_2
+#    define CSENSE_GAIN_FLOAT  2.0f
+#    define CSENSE_PGGAIN      0u
+#  elif CONFIG_FOC_OPAMP_GAIN_4
+#    define CSENSE_GAIN_FLOAT  4.0f
+#    define CSENSE_PGGAIN      1u
+#  elif CONFIG_FOC_OPAMP_GAIN_8
+#    define CSENSE_GAIN_FLOAT  8.0f
+#    define CSENSE_PGGAIN      2u
+#  elif CONFIG_FOC_OPAMP_GAIN_16
+#    define CSENSE_GAIN_FLOAT  16.0f
+#    define CSENSE_PGGAIN      3u
+#  elif CONFIG_FOC_OPAMP_GAIN_32
+#    define CSENSE_GAIN_FLOAT  32.0f
+#    define CSENSE_PGGAIN      4u
+#  else  /* FOC_OPAMP_GAIN_64 */
+#    define CSENSE_GAIN_FLOAT  64.0f
+#    define CSENSE_PGGAIN      5u
+#  endif
+#  define I_SCALE  ((float)(CONFIG_FOC_CSENSE_VREF_MV) \
+                    / (CSENSE_GAIN_FLOAT \
+                       * (float)(CONFIG_FOC_CSENSE_SHUNT_MOHM) \
+                       * 4096.0f))
+#else  /* FOC_CSENSE_EXTERNAL */
+#  define I_SCALE  (((float)(CONFIG_FOC_CSENSE_VREF_MV) * 10.0f) \
+                    / ((float)(CONFIG_FOC_CSENSE_GAIN_X10) \
+                       * (float)(CONFIG_FOC_CSENSE_SHUNT_MOHM) \
+                       * 4096.0f))
+#endif
 
 // JEXTSEL value for TIM1_TRGO on ADC1 injected group (RM0440 Table 165):
 // binary 01011 = decimal 11
@@ -151,37 +179,36 @@ static void tim1_pwm_init(void)
 }
 
 // ---------------------------------------------------------------------------
-// OPAMP1 + OPAMP3 — PGA mode, gain 16, internal output to ADC
+// OPAMP1 + OPAMP3 — PGA mode, internal output to ADC
+// Only compiled when CONFIG_FOC_CSENSE_OPAMP_PGA is selected.
 //
-// OPAMP1: VP = PA1 (VINP0, VPSEL=00), VM = PGA ladder (VMSEL=10b = VMSEL_1),
-//         output routed internally to ADC1 channel 13.
-// OPAMP3: VP = PB0 (VINP0, VPSEL=00), VM = PGA ladder (VMSEL=10b = VMSEL_1),
-//         output routed internally to ADC2 channel 18.
+// OPAMP1: VP = PA1 (VINP0), VM = internal PGA ladder (VMSEL=10).
+//         Internal output routed to ADC1 channel 13.
+// OPAMP3: VP = PB0 (VINP0), same setup.
+//         Internal output routed to ADC2 channel 18.
 //
-// The OPAMP peripheral in G431 shares the SYSCFG/OPAMP APB2 region.  There is
-// no separate OPAMPEN bit in G431 RCC_APB2ENR; enabling SYSCFG clock suffices.
+// Gain is set by CSENSE_PGGAIN, derived from the FOC_OPAMP_GAIN_* Kconfig choice.
+// External resistors may bias the inverting input at Vref/2 for bidirectional
+// sensing; set FOC_CSENSE_OFFSET_COUNTS=2048 accordingly.
 // ---------------------------------------------------------------------------
+#if CONFIG_FOC_CSENSE_OPAMP_PGA
 static void opamp_init(void)
 {
-    // SYSCFG is at APB2PERIPH_BASE+0x0000 → enable_pclock correctly sets
-    // bit 0 of APB2ENR (SYSCFGEN), which gates the OPAMP in G431.
     enable_pclock((uint32_t)SYSCFG);
 
-    // OPAMP1: VPSEL=00 (PA1/VINP0), VMSEL=10b (PGA), PGGAIN=3 (×16),
-    // OPAMPINTEN=1 (internal output to ADC), then enable.
     OPAMP1->CSR = OPAMP_CSR_OPAMPxEN
-                | (0u << OPAMP_CSR_VPSEL_Pos)       // VPSEL = 00 = VINP0 = PA1
-                | OPAMP_CSR_VMSEL_1                  // VMSEL = 10 = PGA mode
-                | (3u << OPAMP_CSR_PGGAIN_Pos)       // PGGAIN = 3 → gain 16
-                | OPAMP_CSR_OPAMPINTEN;              // internal output to ADC
+                | (0u << OPAMP_CSR_VPSEL_Pos)
+                | OPAMP_CSR_VMSEL_1                          // PGA mode
+                | (CSENSE_PGGAIN << OPAMP_CSR_PGGAIN_Pos)   // gain from Kconfig
+                | OPAMP_CSR_OPAMPINTEN;                      // internal output to ADC
 
-    // OPAMP3: VPSEL=00 (PB0/VINP0), same PGA setup.
     OPAMP3->CSR = OPAMP_CSR_OPAMPxEN
                 | (0u << OPAMP_CSR_VPSEL_Pos)
                 | OPAMP_CSR_VMSEL_1
-                | (3u << OPAMP_CSR_PGGAIN_Pos)
+                | (CSENSE_PGGAIN << OPAMP_CSR_PGGAIN_Pos)
                 | OPAMP_CSR_OPAMPINTEN;
 }
+#endif /* CONFIG_FOC_CSENSE_OPAMP_PGA */
 
 // ---------------------------------------------------------------------------
 // ADC1 + ADC2 — dual injected simultaneous, triggered by TIM1 TRGO
@@ -221,24 +248,36 @@ static void adc_init(void)
     adc_enable_one(ADC1);
     adc_enable_one(ADC2);
 
-    // Configure sampling time for the injected channels.
-    // Channel 13 is in SMPR2 (channels 10-18); SMP13 at bits [11:9].
-    // Channel 18 likewise in SMPR2; SMP18 at bits [26:24].
-    // Using 47.5-cycle sampling time (SMP code = 4) for OPAMP outputs.
+    // Configure sampling time and injected channel assignments.
+    // 47.5-cycle sampling time (SMP code = 4) used in all cases.
+#if CONFIG_FOC_CSENSE_EXTERNAL
+    // External CSA outputs on PC1 (ADC1_IN7) and PC2 (ADC2_IN8).
+    // Configure those GPIO pins as analog inputs (no AF, no pull).
+    enable_pclock((uint32_t)GPIOC);
+    GPIOC->MODER  |=  (3u << (1 * 2)) | (3u << (2 * 2));   // PC1, PC2 = analog
+    GPIOC->PUPDR  &= ~((3u << (1 * 2)) | (3u << (2 * 2))); // no pull
+    // IN7 (PC1) is in SMPR1 [channels 0-9]; SMP7 at bits [23:21].
+    // IN8 (PC2) is in SMPR1; SMP8 at bits [26:24].
+    ADC1->SMPR1 |= (4u << ADC_SMPR1_SMP7_Pos);
+    ADC2->SMPR1 |= (4u << ADC_SMPR1_SMP8_Pos);
+    ADC1->JSQR = (0u << ADC_JSQR_JL_Pos)
+               | (ADC_JEXTSEL_TIM1_TRGO << ADC_JSQR_JEXTSEL_Pos)
+               | ADC_JSQR_JEXTEN_0          // rising edge trigger
+               | (7u << ADC_JSQR_JSQ1_Pos); // IN7 = PC1 = phase U
+    ADC2->JSQR = (0u << ADC_JSQR_JL_Pos)
+               | (8u << ADC_JSQR_JSQ1_Pos); // IN8 = PC2 = phase V
+#else /* CONFIG_FOC_CSENSE_OPAMP_PGA */
+    // OPAMP internal outputs: OPAMP1 → ADC1_IN13, OPAMP3 → ADC2_IN18.
+    // Both channels are in SMPR2 [channels 10-18].
     ADC1->SMPR2 |= (4u << ADC_SMPR2_SMP13_Pos);
     ADC2->SMPR2 |= (4u << ADC_SMPR2_SMP18_Pos);
-
-    // ADC1 (master): injected sequence with external trigger from TIM1 TRGO.
-    // JL=0 (1 conversion), JEXTSEL=11 (TIM1_TRGO), JEXTEN=01 (rising edge),
-    // JSQ1 = OPAMP1 output channel.
-    ADC1->JSQR = (0u  << ADC_JSQR_JL_Pos)
+    ADC1->JSQR = (0u << ADC_JSQR_JL_Pos)
                | (ADC_JEXTSEL_TIM1_TRGO << ADC_JSQR_JEXTSEL_Pos)
-               | ADC_JSQR_JEXTEN_0                               // rising edge trigger
-               | (ADC1_OPAMP1_CH << ADC_JSQR_JSQ1_Pos);
-
-    // ADC2 (slave): injected channel only — no external trigger (follows ADC1).
-    ADC2->JSQR = (0u  << ADC_JSQR_JL_Pos)
-               | (ADC2_OPAMP3_CH << ADC_JSQR_JSQ1_Pos);
+               | ADC_JSQR_JEXTEN_0
+               | (13u << ADC_JSQR_JSQ1_Pos);
+    ADC2->JSQR = (0u << ADC_JSQR_JL_Pos)
+               | (18u << ADC_JSQR_JSQ1_Pos);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -263,12 +302,16 @@ foc_set_duty(float ua, float ub, float uc)
 }
 
 // Read phase currents in amperes from the last injected conversion.
-// Phase W is reconstructed by Kirchhoff's current law: iw = -(ia + ib).
+// Subtracts CONFIG_FOC_CSENSE_OFFSET_COUNTS before scaling: set to 0 for
+// unipolar CSAs (ground-referenced) or 2048 for bidirectional sensing with
+// a Vref/2 bias.  Phase W is reconstructed: iw = -(ia + ib).
 void
 foc_read_currents(float *ia, float *ib)
 {
-    *ia = (float)(ADC1->JDR1 & 0xFFF) * I_SCALE;
-    *ib = (float)(ADC2->JDR1 & 0xFFF) * I_SCALE;
+    int32_t raw_a = (int32_t)(ADC1->JDR1 & 0xFFFu);
+    int32_t raw_b = (int32_t)(ADC2->JDR1 & 0xFFFu);
+    *ia = (float)(raw_a - CONFIG_FOC_CSENSE_OFFSET_COUNTS) * I_SCALE;
+    *ib = (float)(raw_b - CONFIG_FOC_CSENSE_OFFSET_COUNTS) * I_SCALE;
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +335,9 @@ foc_hal_init(void)
 {
     cordic_init();
     tim1_pwm_init();
+#if CONFIG_FOC_CSENSE_OPAMP_PGA
     opamp_init();
+#endif
     adc_init();
 }
 DECL_INIT(foc_hal_init);

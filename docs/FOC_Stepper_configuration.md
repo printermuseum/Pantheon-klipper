@@ -344,6 +344,42 @@ speed and switching losses.  8 V is a safe default for most MOSFET gates.
 
 ---
 
+### Current sensing
+
+#### Topology
+
+| Option | Default | Description |
+|---|---|---|
+| `FOC_CSENSE_EXTERNAL` | **yes** | External CSA outputs on PC1 (ADC1_IN7, phase U) and PC2 (ADC2_IN8, phase V). Used by EVLSERVO1. |
+| `FOC_CSENSE_OPAMP_PGA` | — | Internal STM32G4 OPAMP1+OPAMP3 in PGA mode, internal ADC routing. Used by EVLSPIN32G4-ACT. |
+
+#### Conversion parameters
+
+| Option | Applies to | Default | Description |
+|---|---|---|---|
+| `FOC_CSENSE_SHUNT_MOHM` | both | `10` | Phase shunt resistance in milliohms |
+| `FOC_CSENSE_GAIN_X10` | external only | `200` | Amplifier gain × 10 (e.g. 200 = ×20 for INA240A1, 500 = ×50 for INA240A2) |
+| `FOC_CSENSE_VREF_MV` | both | `3300` | ADC reference voltage in millivolts |
+| `FOC_CSENSE_OFFSET_COUNTS` | both | `0` | ADC count at zero current. Set to `2048` for Vref/2-biased bidirectional sensing |
+
+The firmware computes `I_SCALE` at compile time from these values:
+
+```
+# External CSA:
+I_SCALE = (VREF_MV × 10) / (GAIN_X10 × SHUNT_MOHM × 4096)
+
+# OPAMP PGA:
+I_SCALE = VREF_MV / (PGA_GAIN × SHUNT_MOHM × 4096)
+```
+
+**Example — EVLSERVO1 defaults** (Vref=3.3 V, gain=20, shunt=10 mΩ):
+```
+I_SCALE = 33000 / (200 × 10 × 4096) ≈ 4.03 mA / count
+Peak measurable current = 4.03 mA × 2047 ≈ ±8.2 A  (with offset=2048)
+```
+
+---
+
 ### Position sensor
 
 | Option | Notes |
