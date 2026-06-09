@@ -1,17 +1,14 @@
-// MT6835 SPI magnetic encoder — direct SPI1 register access for deterministic
+// MT6835 SPI magnetic encoder — direct SPI register access for deterministic
 // ISR latency.  Called from foc_control_step() via foc_sensor_read_angle().
 //
-// MT6835 protocol (SPI mode 3, MSB-first, 16-bit frames, ~2 MHz):
-//   Frame 1: 0xA003 (read register 0x003 = angle MSB)
-//   Then 4 more bytes clocked: total 6 bytes to capture 21-bit angle.
+// MT6835 protocol (SPI mode 3, MSB-first, ~2 MHz):
+//   Frame: 6 bytes — 0xA003 command then 4 angle data bytes.
 //   Byte layout (RM of MT6835): rx[2..4] hold angle[20:0] as:
 //     angle[20:13] = rx[2]
 //     angle[12:5]  = rx[3]
 //     angle[4:0]   = rx[4][7:3]
 //
-// SPI1 on STM32G4 at PB4(MISO)/PB5(MOSI)/PB3(SCK), CS on PD2 (software).
-// These pins are free on the STSPIN32G4 board (PE8-PE13 are used for TIM1
-// PWM, and PA6/PA7 would conflict with TIM1_CH1N on some alt-func maps).
+// SPI bus and pins selected via Kconfig (FOC_MT6835_SPIx_* choice).
 //
 // Copyright (C) 2026  Pantheon Design
 // This file may be distributed under the terms of the GNU GPLv3 license.
@@ -28,23 +25,42 @@
 #define MT6835_FULL_SCALE  (1u << MT6835_ANGLE_BITS)
 #define FOC_2PI  6.28318530717959f
 
-// CS pin (PD2) — software chip-select, active low.
+// Pin and peripheral selection from Kconfig.
+#if CONFIG_FOC_MT6835_SPI1_PB3_PB4_PB5_PD2
+#  define MT6835_SPI    SPI1
+#  define MT6835_AF     5
+#  define MT6835_SCK    GPIO('B', 3)
+#  define MT6835_MISO   GPIO('B', 4)
+#  define MT6835_MOSI   GPIO('B', 5)
+#  define MT6835_CS     GPIO('D', 2)
+#elif CONFIG_FOC_MT6835_SPI1_PA5_PA6_PA7_PA4
+#  define MT6835_SPI    SPI1
+#  define MT6835_AF     5
+#  define MT6835_SCK    GPIO('A', 5)
+#  define MT6835_MISO   GPIO('A', 6)
+#  define MT6835_MOSI   GPIO('A', 7)
+#  define MT6835_CS     GPIO('A', 4)
+#elif CONFIG_FOC_MT6835_SPI3_PB3_PB4_PB5_PA15
+#  define MT6835_SPI    SPI3
+#  define MT6835_AF     6
+#  define MT6835_SCK    GPIO('B', 3)
+#  define MT6835_MISO   GPIO('B', 4)
+#  define MT6835_MOSI   GPIO('B', 5)
+#  define MT6835_CS     GPIO('A', 15)
+#endif
+
+// CS pin — software chip-select, active low.
 static struct gpio_out mt6835_cs;
 
-// SPI1 init for MT6835: SPI mode 3 (CPOL=1, CPHA=1), 8-bit, software NSS.
-// Uses SPI1 on PB3(SCK)/PB4(MISO)/PB5(MOSI) [Klipper bus "spi1_PB4_PB5_PB3"].
 static void mt6835_spi_init(void)
 {
-    // Enable SPI1 APB2 clock.
-    enable_pclock((uint32_t)SPI1);
+    enable_pclock((uint32_t)MT6835_SPI);
 
-    // Configure GPIO: SCK, MISO, MOSI as AF5 on PB3/PB4/PB5.
-    gpio_peripheral(GPIO('B', 3), GPIO_FUNCTION(5), 0); // SCK
-    gpio_peripheral(GPIO('B', 4), GPIO_FUNCTION(5), 0); // MISO
-    gpio_peripheral(GPIO('B', 5), GPIO_FUNCTION(5), 0); // MOSI
+    gpio_peripheral(MT6835_SCK,  GPIO_FUNCTION(MT6835_AF), 0);
+    gpio_peripheral(MT6835_MISO, GPIO_FUNCTION(MT6835_AF), 0);
+    gpio_peripheral(MT6835_MOSI, GPIO_FUNCTION(MT6835_AF), 0);
 
-    // CS on PD2: output, start high (deselected).
-    mt6835_cs = gpio_out_setup(GPIO('D', 2), 1);
+    mt6835_cs = gpio_out_setup(MT6835_CS, 1);
 
     // SPI1 configuration:
     //   BR[2:0]: baud rate prescaler.  SPI1 clock = PCLK2/2 = 85 MHz at 170 MHz
@@ -52,24 +68,24 @@ static void mt6835_spi_init(void)
     //   Use BR=4 (/32 → 2.66 MHz, within MT6835 max 10 MHz).
     //   CPOL=1, CPHA=1 (mode 3), DFF=0 (8-bit), SSM=1 (software NSS), SSI=1,
     //   MSTR=1, SPE=1.
-    SPI1->CR1 = SPI_CR1_MSTR          // master mode
-              | SPI_CR1_CPOL          // CPOL=1
-              | SPI_CR1_CPHA          // CPHA=1 (mode 3)
-              | (4u << SPI_CR1_BR_Pos) // BR=4 → /32
-              | SPI_CR1_SSM           // software slave management
-              | SPI_CR1_SSI           // NSS high (we manage CS ourselves)
-              | SPI_CR1_SPE;          // enable SPI
+    MT6835_SPI->CR1 = SPI_CR1_MSTR          // master mode
+                    | SPI_CR1_CPOL          // CPOL=1
+                    | SPI_CR1_CPHA          // CPHA=1 (mode 3)
+                    | (4u << SPI_CR1_BR_Pos) // BR=4 → /32
+                    | SPI_CR1_SSM           // software slave management
+                    | SPI_CR1_SSI           // NSS high (we manage CS ourselves)
+                    | SPI_CR1_SPE;          // enable SPI
 }
 
-// Transfer one byte over SPI1 (blocking, poll RXNE).
-static inline uint8_t spi1_xfer(uint8_t tx)
+// Transfer one byte over the selected SPI peripheral (blocking, poll RXNE).
+static inline uint8_t mt6835_xfer(uint8_t tx)
 {
-    while (!(SPI1->SR & SPI_SR_TXE))
+    while (!(MT6835_SPI->SR & SPI_SR_TXE))
         ;
-    *(__IO uint8_t *)&SPI1->DR = tx;
-    while (!(SPI1->SR & SPI_SR_RXNE))
+    *(__IO uint8_t *)&MT6835_SPI->DR = tx;
+    while (!(MT6835_SPI->SR & SPI_SR_RXNE))
         ;
-    return (uint8_t)SPI1->DR;
+    return (uint8_t)MT6835_SPI->DR;
 }
 
 // Read the MT6835 21-bit angle and return it as radians [0, 2π).
@@ -82,12 +98,12 @@ foc_sensor_read_angle(void)
     //   Byte 2-5: angle data clocked out while padding bytes (0x00) sent
     uint8_t rx[6];
     gpio_out_write(mt6835_cs, 0);
-    rx[0] = spi1_xfer(0xA0);   // command high byte
-    rx[1] = spi1_xfer(0x03);   // command low byte (register 0x003)
-    rx[2] = spi1_xfer(0x00);
-    rx[3] = spi1_xfer(0x00);
-    rx[4] = spi1_xfer(0x00);
-    rx[5] = spi1_xfer(0x00);
+    rx[0] = mt6835_xfer(0xA0);   // command high byte
+    rx[1] = mt6835_xfer(0x03);   // command low byte (register 0x003)
+    rx[2] = mt6835_xfer(0x00);
+    rx[3] = mt6835_xfer(0x00);
+    rx[4] = mt6835_xfer(0x00);
+    rx[5] = mt6835_xfer(0x00);
     gpio_out_write(mt6835_cs, 1);
 
     // Reconstruct 21-bit angle from bytes 2-4.
