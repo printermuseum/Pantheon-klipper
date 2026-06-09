@@ -20,6 +20,8 @@
 # Copyright (C) 2024  Pantheon Design
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+import math
+import math
 import struct
 import mcu as mcu_mod
 import stepper
@@ -129,9 +131,17 @@ class FocStepper:
         self.kp_pos      = config.getfloat('kp_pos', 1.0)
 
         # --- Sensorless homing ---
-        self.sensorless   = config.getboolean('sensorless_homing', False)
-        self.sl_threshold = config.getfloat('sensorless_threshold', 0.1,
-                                            above=0.)
+        self.sensorless = config.getboolean('sensorless_homing', False)
+        # sensorless_threshold is in Klipper planner steps (microsteps).
+        # Peek at full_steps and microsteps with note_valid=False so that
+        # PrinterRail still reads and validates them normally via the config.
+        _full_steps = config.getint('full_steps_per_rotation', 200,
+                                    minval=1, note_valid=False)
+        _microsteps = config.getint('microsteps', minval=1, note_valid=False)
+        sl_threshold_steps = config.getfloat('sensorless_threshold', 50.,
+                                             above=0.)
+        self.sl_threshold = (sl_threshold_steps
+                             * (2.0 * math.pi / (_full_steps * _microsteps)))
         self.sl_current   = config.getfloat('homing_current', 1.0, above=0.)
 
         # --- PrinterRail: reads all standard stepper params ---
